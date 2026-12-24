@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-24
 
 ### Changed
 - Updated pnpm to 12.30.1 and all dependencies to their latest releases.
