@@ -1,9 +1,36 @@
+import { InvalidArgumentError } from 'commander';
+
 export type PaginationCmdOpts = {
   all?: boolean;
   maxPages?: string;
   cursor?: string;
   delay?: string;
 };
+
+const INTEGER_REGEX = /^\d+$/;
+
+// Number.parseInt would read "2abc" as 2 and "1e3" as 1.
+function parseInteger(raw: string): number {
+  return INTEGER_REGEX.test(raw.trim()) ? Number(raw) : Number.NaN;
+}
+
+/** Commander parser for options that hold a positive integer. */
+export function positiveIntOption(value: string): number {
+  const parsed = parseInteger(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new InvalidArgumentError('Expected a positive integer.');
+  }
+  return parsed;
+}
+
+/** Commander parser for options that hold zero or a positive integer. */
+export function nonNegativeIntOption(value: string): number {
+  const parsed = parseInteger(value);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new InvalidArgumentError('Expected a non-negative integer.');
+  }
+  return parsed;
+}
 
 export function parsePositiveIntFlag(
   raw: string | undefined,
@@ -12,8 +39,8 @@ export function parsePositiveIntFlag(
   if (raw === undefined) {
     return { ok: true, value: undefined };
   }
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value <= 0) {
+  const value = parseInteger(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
     return { ok: false, error: `Invalid ${flagName}. Expected a positive integer.` };
   }
   return { ok: true, value };
@@ -24,8 +51,8 @@ export function parseNonNegativeIntFlag(
   flagName: string,
   defaultValue: number,
 ): { ok: true; value: number } | { ok: false; error: string } {
-  const value = Number.parseInt(raw ?? String(defaultValue), 10);
-  if (!Number.isFinite(value) || value < 0) {
+  const value = raw === undefined ? defaultValue : parseInteger(raw);
+  if (!Number.isSafeInteger(value) || value < 0) {
     return { ok: false, error: `Invalid ${flagName}. Expected a non-negative integer.` };
   }
   return { ok: true, value };
@@ -76,4 +103,9 @@ export function parsePaginationFlags(
     cursor: cmdOpts.cursor,
     pageDelayMs,
   };
+}
+
+/** `--cursor` alone resumes for another `--count` tweets; `--all` and `--max-pages` lift the count limit. */
+export function resolveTweetLimit(cmdOpts: { all?: boolean; maxPages?: string | number; count: number }): number {
+  return cmdOpts.all || cmdOpts.maxPages !== undefined ? Number.POSITIVE_INFINITY : cmdOpts.count;
 }

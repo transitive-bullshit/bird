@@ -421,6 +421,14 @@ export function extractNoteTweetText(result: GraphqlTweetResult | undefined): st
 }
 
 export function extractTweetText(result: GraphqlTweetResult | undefined): string | undefined {
+  // A retweet's own text is cut off; the original tweet carries all of it.
+  const retweeted = unwrapTweetResult(result?.legacy?.retweeted_status_result?.result);
+  const retweetedUser = retweeted?.core?.user_results?.result;
+  const retweetedHandle = retweetedUser?.legacy?.screen_name ?? retweetedUser?.core?.screen_name;
+  const retweetedText = retweeted && extractTweetText(retweeted);
+  if (retweetedHandle && retweetedText) {
+    return `RT @${retweetedHandle}: ${retweetedText}`;
+  }
   return extractArticleText(result) ?? extractNoteTweetText(result) ?? firstText(result?.legacy?.full_text);
 }
 
@@ -602,7 +610,7 @@ export function findTweetInInstructions(
 
   for (const instruction of instructions) {
     for (const entry of instruction.entries || []) {
-      const result = entry.content?.itemContent?.tweet_results?.result;
+      const result = unwrapTweetResult(entry.content?.itemContent?.tweet_results?.result);
       if (result?.rest_id === tweetId) {
         return result;
       }
@@ -650,20 +658,22 @@ export function collectTweetResultsFromEntry(entry: {
   };
 }): GraphqlTweetResult[] {
   const results: GraphqlTweetResult[] = [];
-  const pushResult = (result?: GraphqlTweetResult) => {
-    if (result?.rest_id) {
+  const pushItem = (item?: { promotedMetadata?: unknown; tweet_results?: { result?: GraphqlTweetResult } }) => {
+    const result = unwrapTweetResult(item?.tweet_results?.result);
+    // Home timelines mix ads in with real tweets.
+    if (result?.rest_id && !item?.promotedMetadata) {
       results.push(result);
     }
   };
 
   const content = entry.content;
-  pushResult(content?.itemContent?.tweet_results?.result);
-  pushResult(content?.item?.itemContent?.tweet_results?.result);
+  pushItem(content?.itemContent);
+  pushItem(content?.item?.itemContent);
 
   for (const item of content?.items ?? []) {
-    pushResult(item?.item?.itemContent?.tweet_results?.result);
-    pushResult(item?.itemContent?.tweet_results?.result);
-    pushResult(item?.content?.itemContent?.tweet_results?.result);
+    pushItem(item?.item?.itemContent);
+    pushItem(item?.itemContent);
+    pushItem(item?.content?.itemContent);
   }
 
   return results;
@@ -742,19 +752,22 @@ export function parseTweetsFromInstructions(
   return tweets;
 }
 
+type CursorContent = { cursorType?: unknown; value?: unknown };
+
 export function extractCursorFromInstructions(
   instructions:
     | Array<{
-        entries?: Array<{
-          content?: unknown;
-        }>;
+        entries?: Array<{ content?: unknown }>;
+        entry?: { content?: unknown };
       }>
     | undefined,
   cursorType = 'Bottom',
 ): string | undefined {
   for (const instruction of instructions ?? []) {
-    for (const entry of instruction.entries ?? []) {
-      const content = entry.content as { cursorType?: unknown; value?: unknown } | undefined;
+    // Later search pages replace the cursor entry instead of adding one.
+    for (const entry of [...(instruction.entries ?? []), ...(instruction.entry ? [instruction.entry] : [])]) {
+      const entryContent = entry.content as (CursorContent & { itemContent?: CursorContent }) | undefined;
+      const content = entryContent?.itemContent?.cursorType ? entryContent.itemContent : entryContent;
       if (content?.cursorType === cursorType && typeof content.value === 'string' && content.value.length > 0) {
         return content.value;
       }

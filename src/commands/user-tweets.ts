@@ -45,7 +45,7 @@ export function registerUserTweetsCommand(program: Command, ctx: CliContext): vo
         const opts = program.opts();
         const timeoutMs = ctx.resolveTimeoutFromOptions(opts);
         const quoteDepth = ctx.resolveQuoteDepthFromOptions(opts);
-        const count = Number.parseInt(cmdOpts.count || '20', 10);
+        const count = Number(cmdOpts.count ?? '20');
 
         const maxPagesParsed = parsePositiveIntFlag(cmdOpts.maxPages, '--max-pages');
         if (!maxPagesParsed.ok) {
@@ -62,7 +62,7 @@ export function registerUserTweetsCommand(program: Command, ctx: CliContext): vo
         const pageDelayMs = delayParsed.value;
 
         // Validate inputs
-        if (!Number.isFinite(count) || count <= 0) {
+        if (!Number.isSafeInteger(count) || count <= 0) {
           console.error(`${ctx.p('err')}Invalid --count. Expected a positive integer.`);
           process.exit(2);
         }
@@ -120,23 +120,20 @@ export function registerUserTweetsCommand(program: Command, ctx: CliContext): vo
           maxPages,
           cursor: cmdOpts.cursor,
           pageDelayMs,
+          wholePages: wantsPaginationOutput,
         });
 
-        if (result.success) {
-          const isJson = Boolean(cmdOpts.json || cmdOpts.jsonFull);
+        if (result.tweets) {
           ctx.printTweetsResult(result, {
-            json: isJson,
+            json: Boolean(cmdOpts.json || cmdOpts.jsonFull),
             usePagination: wantsPaginationOutput,
             emptyMessage: `No tweets found for @${username}.`,
           });
-
-          // Show pagination hint if there's more
-          if (result.nextCursor && !cmdOpts.json && !cmdOpts.jsonFull) {
-            console.error(`${ctx.p('info')}More tweets available. Use --cursor "${result.nextCursor}" to continue.`);
-          }
-        } else {
+        }
+        if (!result.success) {
           console.error(`${ctx.p('err')}Failed to fetch tweets: ${result.error}`);
-          process.exit(1);
+          // Not process.exit(): it would cut off partial results still being written to a pipe.
+          process.exitCode = 1;
         }
       },
     );

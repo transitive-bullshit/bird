@@ -1,10 +1,5 @@
 import type { AbstractConstructor, Mixin, TwitterClientBase } from './twitter-client-base.js';
-import {
-  SETTINGS_NAME_REGEX,
-  SETTINGS_SCREEN_NAME_REGEX,
-  SETTINGS_USER_ID_REGEX,
-  TWITTER_API_BASE,
-} from './twitter-client-constants.js';
+import { TWITTER_API_BASE } from './twitter-client-constants.js';
 import { buildFollowingFeatures } from './twitter-client-features.js';
 import type { CurrentUserResult, FollowingResult, TwitterUser } from './twitter-client-types.js';
 import { extractCursorFromInstructions, parseUsersFromInstructions } from './twitter-client-utils.js';
@@ -21,6 +16,40 @@ type RestUser = {
   profile_image_url_https?: string;
   created_at?: string;
 };
+
+type UserListOperation = 'Following' | 'Followers';
+
+const REST_CURSOR_REGEX = /^-?\d+$/;
+
+type AccountListUser = { user_id?: string; screen_name?: string; name?: string };
+type ViewerUser = { rest_id?: string; core?: { screen_name?: string; name?: string } };
+
+const JSON_STRING_REGEX = /"(?:[^"\\]|\\.)*"/g;
+
+function toCurrentUser(id?: string, username?: string, name?: string): CurrentUserResult['user'] {
+  return id && username ? { id, username, name: name || username } : undefined;
+}
+
+/** X's server-rendered pages embed GraphQL responses as JSON documents inside JavaScript string literals. */
+function parseViewerFromHtml(html: string): ViewerUser | undefined {
+  for (const [literal] of html.matchAll(JSON_STRING_REGEX)) {
+    if (!literal.includes('viewer') || !literal.includes('user_results')) {
+      continue;
+    }
+    try {
+      const payload = JSON.parse(JSON.parse(literal)) as {
+        data?: { viewer?: { user_results?: { result?: ViewerUser } } };
+      };
+      const viewer = payload.data?.viewer?.user_results?.result;
+      if (viewer) {
+        return viewer;
+      }
+    } catch {
+      // Not a GraphQL response; keep looking.
+    }
+  }
+  return undefined;
+}
 
 export interface TwitterClientUserMethods {
   getCurrentUser(): Promise<CurrentUserResult>;
@@ -70,17 +99,23 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
         .filter((u) => u !== null);
     }
 
-    private async getFollowersViaRest(userId: string, count: number): Promise<FollowingResult> {
+    private async getUserListViaRest(
+      operation: UserListOperation,
+      userId: string,
+      count: number,
+      cursor?: string,
+    ): Promise<FollowingResult> {
       const params = new URLSearchParams({
         user_id: userId,
         count: String(count),
         skip_status: 'true',
         include_user_entities: 'false',
+        ...(cursor ? { cursor } : {}),
       });
-
+      const path = operation === 'Followers' ? 'followers' : 'friends';
       const urls = [
-        `https://x.com/i/api/1.1/followers/list.json?${params.toString()}`,
-        `https://api.twitter.com/1.1/followers/list.json?${params.toString()}`,
+        `https://x.com/i/api/1.1/${path}/list.json?${params.toString()}`,
+        `https://api.twitter.com/1.1/${path}/list.json?${params.toString()}`,
       ];
 
       let lastError: string | undefined;
@@ -98,324 +133,124 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
             continue;
           }
 
-          const data = (await response.json()) as {
-            users?: RestUser[];
+          const data = (await response.json()) as { users?: RestUser[]; next_cursor_str?: string };
+          const nextCursor = data.next_cursor_str;
+          return {
+            success: true,
+            users: this.parseUsersFromRestResponse(data.users),
+            // REST marks the last page with cursor "0".
+            nextCursor: nextCursor && nextCursor !== '0' ? nextCursor : undefined,
           };
-
-          const users = this.parseUsersFromRestResponse(data.users);
-
-          return { success: true, users };
         } catch (error) {
           lastError = error instanceof Error ? error.message : String(error);
         }
       }
 
-      return { success: false, error: lastError ?? 'Unknown error fetching followers' };
-    }
-
-    private async getFollowingViaRest(userId: string, count: number): Promise<FollowingResult> {
-      const params = new URLSearchParams({
-        user_id: userId,
-        count: String(count),
-        skip_status: 'true',
-        include_user_entities: 'false',
-      });
-
-      const urls = [
-        `https://x.com/i/api/1.1/friends/list.json?${params.toString()}`,
-        `https://api.twitter.com/1.1/friends/list.json?${params.toString()}`,
-      ];
-
-      let lastError: string | undefined;
-
-      for (const url of urls) {
-        try {
-          const response = await this.fetchWithTimeout(url, {
-            method: 'GET',
-            headers: this.getHeaders(),
-          });
-
-          if (!response.ok) {
-            const text = await response.text();
-            lastError = `HTTP ${response.status}: ${text.slice(0, 200)}`;
-            continue;
-          }
-
-          const data = (await response.json()) as {
-            users?: RestUser[];
-          };
-
-          const users = this.parseUsersFromRestResponse(data.users);
-
-          return { success: true, users };
-        } catch (error) {
-          lastError = error instanceof Error ? error.message : String(error);
-        }
-      }
-
-      return { success: false, error: lastError ?? 'Unknown error fetching following' };
+      return { success: false, error: lastError ?? `Unknown error fetching ${operation.toLowerCase()}` };
     }
 
     /**
      * Fetch the account associated with the current cookies
      */
     async getCurrentUser(): Promise<CurrentUserResult> {
-      const candidateUrls = [
-        'https://x.com/i/api/account/settings.json',
-        'https://api.twitter.com/1.1/account/settings.json',
-        'https://x.com/i/api/account/verify_credentials.json?skip_status=true&include_entities=false',
-        'https://api.twitter.com/1.1/account/verify_credentials.json?skip_status=true&include_entities=false',
-      ];
-
       let lastError: string | undefined;
 
-      for (const url of candidateUrls) {
+      const accountListUrls = [
+        'https://x.com/i/api/1.1/account/multi/list.json',
+        'https://api.x.com/1.1/account/multi/list.json',
+      ];
+      for (const url of accountListUrls) {
         try {
           const response = await this.fetchWithTimeout(url, {
             method: 'GET',
             headers: this.getHeaders(),
           });
-
           if (!response.ok) {
             const text = await response.text();
             lastError = `HTTP ${response.status}: ${text.slice(0, 200)}`;
             continue;
           }
-
-          // biome-ignore lint/suspicious/noExplicitAny: Twitter API response is dynamic here
-          let data: any;
-          try {
-            data = await response.json();
-          } catch (error) {
-            lastError = error instanceof Error ? error.message : String(error);
-            continue;
+          const data = (await response.json()) as { users?: AccountListUser[] };
+          // The active account comes first; others appear only if the caller supplied extra account cookies.
+          const account = data.users?.[0];
+          const user = toCurrentUser(account?.user_id, account?.screen_name, account?.name);
+          if (user) {
+            this.clientUserId = user.id;
+            return { success: true, user };
           }
-
-          const username =
-            typeof data?.screen_name === 'string'
-              ? data.screen_name
-              : typeof data?.user?.screen_name === 'string'
-                ? data.user.screen_name
-                : null;
-
-          const name =
-            typeof data?.name === 'string'
-              ? data.name
-              : typeof data?.user?.name === 'string'
-                ? data.user.name
-                : (username ?? '');
-
-          const userId =
-            typeof data?.user_id === 'string'
-              ? data.user_id
-              : typeof data?.user_id_str === 'string'
-                ? data.user_id_str
-                : typeof data?.user?.id_str === 'string'
-                  ? data.user.id_str
-                  : typeof data?.user?.id === 'string'
-                    ? data.user.id
-                    : null;
-
-          if (username && userId) {
-            this.clientUserId = userId;
-            return {
-              success: true,
-              user: {
-                id: userId,
-                username,
-                name: name || username,
-              },
-            };
-          }
-
           lastError = 'Could not determine current user from response';
         } catch (error) {
           lastError = error instanceof Error ? error.message : String(error);
         }
       }
 
-      // Fallback: scrape the authenticated settings page (HTML) for screen_name/user_id
-      const profilePages = ['https://x.com/settings/account', 'https://twitter.com/settings/account'];
-      for (const page of profilePages) {
-        try {
-          const response = await this.fetchWithTimeout(page, {
-            headers: {
-              cookie: this.cookieHeader,
-              'user-agent': this.userAgent,
-            },
-          });
-
-          if (!response.ok) {
-            lastError = `HTTP ${response.status} (settings page)`;
-            continue;
+      // Fallback: the signed-in settings page embeds the viewer it was rendered for.
+      try {
+        const response = await this.fetchWithTimeout('https://x.com/settings/account', {
+          headers: this.getPageHeaders(),
+        });
+        if (response.ok) {
+          const viewer = parseViewerFromHtml(await response.text());
+          const user = toCurrentUser(viewer?.rest_id, viewer?.core?.screen_name, viewer?.core?.name);
+          if (user) {
+            this.clientUserId = user.id;
+            return { success: true, user };
           }
-
-          const html = await response.text();
-          const usernameMatch = SETTINGS_SCREEN_NAME_REGEX.exec(html);
-          const idMatch = SETTINGS_USER_ID_REGEX.exec(html);
-          const nameMatch = SETTINGS_NAME_REGEX.exec(html);
-
-          const username = usernameMatch?.[1];
-          const userId = idMatch?.[1];
-          const name = nameMatch?.[1]?.replace(/\\"/g, '"');
-
-          if (username && userId) {
-            return {
-              success: true,
-              user: {
-                id: userId,
-                username,
-                name: name || username,
-              },
-            };
-          }
-
           lastError = 'Could not parse settings page for user info';
-        } catch (error) {
-          lastError = error instanceof Error ? error.message : String(error);
+        } else {
+          lastError = `HTTP ${response.status} (settings page)`;
         }
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
       }
 
-      return {
-        success: false,
-        error: lastError ?? 'Unknown error fetching current user',
-      };
+      return { success: false, error: lastError ?? 'Unknown error fetching current user' };
     }
 
     /**
      * Get users that a user is following
      */
     async getFollowing(userId: string, count = 20, cursor?: string): Promise<FollowingResult> {
-      const variables: Record<string, unknown> = {
-        userId,
-        count,
-        includePromotedContent: false,
-      };
-
-      if (cursor) {
-        variables.cursor = cursor;
-      }
-
-      const features = buildFollowingFeatures();
-
-      const params = new URLSearchParams({
-        variables: JSON.stringify(variables),
-        features: JSON.stringify(features),
-      });
-
-      const tryOnce = async () => {
-        let lastError: string | undefined;
-        let had404 = false;
-        const queryIds = await this.getFollowingQueryIds();
-
-        for (const queryId of queryIds) {
-          const url = `${TWITTER_API_BASE}/${queryId}/Following?${params.toString()}`;
-
-          try {
-            const response = await this.fetchWithTimeout(url, {
-              method: 'GET',
-              headers: this.getHeaders(),
-            });
-
-            if (response.status === 404) {
-              had404 = true;
-              lastError = `HTTP ${response.status}`;
-              continue;
-            }
-
-            if (!response.ok) {
-              const text = await response.text();
-              return { success: false as const, error: `HTTP ${response.status}: ${text.slice(0, 200)}`, had404 };
-            }
-
-            const data = (await response.json()) as {
-              data?: {
-                user?: {
-                  result?: {
-                    timeline?: {
-                      timeline?: {
-                        instructions?: Array<{ type?: string; entries?: Array<unknown> }>;
-                      };
-                    };
-                  };
-                };
-              };
-              errors?: Array<{ message: string }>;
-            };
-
-            if (data.errors && data.errors.length > 0) {
-              return { success: false as const, error: data.errors.map((e) => e.message).join(', '), had404 };
-            }
-
-            const instructions = data.data?.user?.result?.timeline?.timeline?.instructions;
-            const users = parseUsersFromInstructions(instructions);
-            const nextCursor = extractCursorFromInstructions(
-              instructions as Array<{ entries?: Array<{ content?: unknown }> }> | undefined,
-            );
-
-            return { success: true as const, users, nextCursor, had404 };
-          } catch (error) {
-            lastError = error instanceof Error ? error.message : String(error);
-          }
-        }
-
-        return { success: false as const, error: lastError ?? 'Unknown error fetching following', had404 };
-      };
-
-      const firstAttempt = await tryOnce();
-      if (firstAttempt.success) {
-        return { success: true, users: firstAttempt.users, nextCursor: firstAttempt.nextCursor };
-      }
-
-      if (firstAttempt.had404) {
-        await this.refreshQueryIds();
-        const secondAttempt = await tryOnce();
-        if (secondAttempt.success) {
-          return { success: true, users: secondAttempt.users, nextCursor: secondAttempt.nextCursor };
-        }
-
-        // GraphQL Following can also return 404 (queryId churn / endpoint flakiness).
-        // Fallback to the internal v1.1 REST endpoint used by the web client (cookie-auth; no dev API key).
-        // Note: REST fallback does not support cursor pagination.
-        const restAttempt = await this.getFollowingViaRest(userId, count);
-        if (restAttempt.success) {
-          return restAttempt;
-        }
-
-        return { success: false, error: secondAttempt.error };
-      }
-
-      return { success: false, error: firstAttempt.error };
+      return this.getUserList('Following', userId, count, cursor);
     }
 
     /**
      * Get users that follow a user
      */
     async getFollowers(userId: string, count = 20, cursor?: string): Promise<FollowingResult> {
-      const variables: Record<string, unknown> = {
+      return this.getUserList('Followers', userId, count, cursor);
+    }
+
+    private async getUserList(
+      operation: UserListOperation,
+      userId: string,
+      count: number,
+      cursor?: string,
+    ): Promise<FollowingResult> {
+      // The two APIs' cursors are not interchangeable, so keep paging with the one that issued this cursor.
+      if (cursor && REST_CURSOR_REGEX.test(cursor)) {
+        return this.getUserListViaRest(operation, userId, count, cursor);
+      }
+
+      const variables = {
         userId,
         count,
         includePromotedContent: false,
+        ...(cursor ? { cursor } : {}),
       };
-
-      if (cursor) {
-        variables.cursor = cursor;
-      }
-
-      const features = buildFollowingFeatures();
-
       const params = new URLSearchParams({
         variables: JSON.stringify(variables),
-        features: JSON.stringify(features),
+        features: JSON.stringify(buildFollowingFeatures()),
       });
 
       const tryOnce = async () => {
         let lastError: string | undefined;
         let had404 = false;
-        const queryIds = await this.getFollowersQueryIds();
+        const queryIds =
+          operation === 'Followers' ? await this.getFollowersQueryIds() : await this.getFollowingQueryIds();
 
         for (const queryId of queryIds) {
-          const url = `${TWITTER_API_BASE}/${queryId}/Followers?${params.toString()}`;
+          const url = `${TWITTER_API_BASE}/${queryId}/${operation}?${params.toString()}`;
 
           try {
             const response = await this.fetchWithTimeout(url, {
@@ -440,7 +275,7 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
                   result?: {
                     timeline?: {
                       timeline?: {
-                        instructions?: Array<{ type?: string; entries?: Array<unknown> }>;
+                        instructions?: Array<{ type?: string; entries?: Array<{ content?: unknown }> }>;
                       };
                     };
                   };
@@ -449,49 +284,45 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
               errors?: Array<{ message: string }>;
             };
 
-            if (data.errors && data.errors.length > 0) {
+            const instructions = data.data?.user?.result?.timeline?.timeline?.instructions;
+            if (data.errors && data.errors.length > 0 && !instructions) {
               return { success: false as const, error: data.errors.map((e) => e.message).join(', '), had404 };
             }
 
-            const instructions = data.data?.user?.result?.timeline?.timeline?.instructions;
             const users = parseUsersFromInstructions(instructions);
-            const nextCursor = extractCursorFromInstructions(
-              instructions as Array<{ entries?: Array<{ content?: unknown }> }> | undefined,
-            );
+            const nextCursor = extractCursorFromInstructions(instructions);
 
-            return { success: true as const, users, nextCursor, had404 };
+            return { success: true as const, users, nextCursor };
           } catch (error) {
             lastError = error instanceof Error ? error.message : String(error);
           }
         }
 
-        return { success: false as const, error: lastError ?? 'Unknown error fetching followers', had404 };
+        return {
+          success: false as const,
+          error: lastError ?? `Unknown error fetching ${operation.toLowerCase()}`,
+          had404,
+        };
       };
 
-      const firstAttempt = await tryOnce();
-      if (firstAttempt.success) {
-        return { success: true, users: firstAttempt.users, nextCursor: firstAttempt.nextCursor };
-      }
-
-      if (firstAttempt.had404) {
+      let attempt = await tryOnce();
+      if (!attempt.success && attempt.had404) {
         await this.refreshQueryIds();
-        const secondAttempt = await tryOnce();
-        if (secondAttempt.success) {
-          return { success: true, users: secondAttempt.users, nextCursor: secondAttempt.nextCursor };
-        }
+        attempt = await tryOnce();
 
-        // GraphQL Followers regularly returns 404 (queryId churn / endpoint flakiness).
-        // Fallback to the internal v1.1 REST endpoint used by the web client (cookie-auth; no dev API key).
-        // Note: REST fallback does not support cursor pagination.
-        const restAttempt = await this.getFollowersViaRest(userId, count);
-        if (restAttempt.success) {
-          return restAttempt;
+        // GraphQL regularly 404s here even with current query IDs, so start over on the web client's v1.1 endpoint.
+        // Mid-pagination that would silently restart from page one; report the error instead.
+        if (!attempt.success && !cursor) {
+          const restAttempt = await this.getUserListViaRest(operation, userId, count);
+          if (restAttempt.success) {
+            return restAttempt;
+          }
         }
-
-        return { success: false, error: secondAttempt.error };
       }
 
-      return { success: false, error: firstAttempt.error };
+      return attempt.success
+        ? { success: true, users: attempt.users, nextCursor: attempt.nextCursor }
+        : { success: false, error: attempt.error };
     }
   }
 

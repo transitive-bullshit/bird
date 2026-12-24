@@ -1,7 +1,8 @@
+import { paginateTweets } from './paginate-cursor.js';
 import type { AbstractConstructor, Mixin, TwitterClientBase } from './twitter-client-base.js';
 import { TWITTER_API_BASE } from './twitter-client-constants.js';
 import { buildHomeTimelineFeatures } from './twitter-client-features.js';
-import type { GraphqlTweetResult, SearchResult, TweetData } from './twitter-client-types.js';
+import type { GraphqlTweetResult, SearchResult } from './twitter-client-types.js';
 import { extractCursorFromInstructions, parseTweetsFromInstructions } from './twitter-client-utils.js';
 
 const QUERY_UNSPECIFIED_REGEX = /query:\s*unspecified/i;
@@ -61,10 +62,6 @@ export function withHome<TBase extends AbstractConstructor<TwitterClientBase>>(
     ): Promise<SearchResult> {
       const { includeRaw = false } = options;
       const features = buildHomeTimelineFeatures();
-      const pageSize = 20;
-      const seen = new Set<string>();
-      const tweets: TweetData[] = [];
-      let cursor: string | undefined;
 
       const fetchPage = async (pageCount: number, pageCursor?: string) => {
         let lastError: string | undefined;
@@ -129,7 +126,8 @@ export function withHome<TBase extends AbstractConstructor<TwitterClientBase>>(
               errors?: Array<{ message: string }>;
             };
 
-            if (data.errors && data.errors.length > 0) {
+            const instructions = data.data?.home?.home_timeline_urt?.instructions;
+            if (data.errors && data.errors.length > 0 && !instructions) {
               const errorMessage = data.errors.map((e) => e.message).join(', ');
               return {
                 success: false as const,
@@ -138,7 +136,6 @@ export function withHome<TBase extends AbstractConstructor<TwitterClientBase>>(
               };
             }
 
-            const instructions = data.data?.home?.home_timeline_urt?.instructions;
             const pageTweets = parseTweetsFromInstructions(instructions, { quoteDepth: this.quoteDepth, includeRaw });
             const nextCursor = extractCursorFromInstructions(instructions);
 
@@ -167,33 +164,7 @@ export function withHome<TBase extends AbstractConstructor<TwitterClientBase>>(
         return { success: false as const, error: firstAttempt.error };
       };
 
-      while (tweets.length < count) {
-        const pageCount = Math.min(pageSize, count - tweets.length);
-        const page = await fetchWithRefresh(pageCount, cursor);
-        if (!page.success) {
-          return { success: false, error: page.error };
-        }
-
-        let added = 0;
-        for (const tweet of page.tweets) {
-          if (seen.has(tweet.id)) {
-            continue;
-          }
-          seen.add(tweet.id);
-          tweets.push(tweet);
-          added += 1;
-          if (tweets.length >= count) {
-            break;
-          }
-        }
-
-        if (!page.cursor || page.cursor === cursor || page.tweets.length === 0 || added === 0) {
-          break;
-        }
-        cursor = page.cursor;
-      }
-
-      return { success: true, tweets };
+      return paginateTweets({ limit: count, fetchPage: fetchWithRefresh });
     }
   }
 

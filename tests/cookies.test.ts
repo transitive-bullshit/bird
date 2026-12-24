@@ -41,6 +41,26 @@ describe('cookies', () => {
   });
 
   describe('resolveCredentials', () => {
+    it('never replaces an explicit auth token with a different browser session', async () => {
+      const session = (auth: string) => ({
+        cookies: [
+          { name: 'auth_token', value: auth, domain: 'x.com' },
+          { name: 'ct0', value: `${auth}_ct0`, domain: 'x.com' },
+        ],
+        warnings: [],
+      });
+      sweet.results.set('safari', session('other'));
+      sweet.results.set('chrome', session('mine'));
+      const { resolveCredentials } = await import('../src/lib/cookies.js');
+
+      const matched = await resolveCredentials({ authToken: 'mine', cookieSource: ['safari', 'chrome'] });
+      expect(matched.cookies).toMatchObject({ authToken: 'mine', ct0: 'mine_ct0' });
+
+      const unmatched = await resolveCredentials({ authToken: 'mine', cookieSource: ['safari'] });
+      expect(unmatched.cookies).toMatchObject({ authToken: 'mine', ct0: null });
+      expect(unmatched.warnings.join('\n')).toContain('does not match');
+    });
+
     it('honors cookieSource=firefox even when Safari has cookies', async () => {
       sweet.results.set('safari', {
         cookies: [

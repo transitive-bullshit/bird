@@ -4,8 +4,8 @@ import { vi } from 'vitest';
 // x-request-limiter.test.ts explicitly unmocks this module to exercise the real policy.
 vi.mock('../src/lib/x-request-limiter.js', () => ({
   XRequestLimiter: class {
-    async run(_url: string, request: () => Promise<Response>): Promise<Response> {
-      return request();
+    async run(_url: string, request: (onHeaders: () => void) => Promise<Response>): Promise<Response> {
+      return request(() => {});
     }
   },
 }));

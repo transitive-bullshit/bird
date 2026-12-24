@@ -53,6 +53,16 @@ describe('cli-args', () => {
     expect(result.argv).toEqual(['node', 'bird', '--plain', 'read', 'https://x.com/user/status/1234567890']);
   });
 
+  it('accepts the same tweet URLs as the read command', () => {
+    expect(looksLikeTweetInput('https://x.com/i/web/status/1234567890')).toBe(true);
+    expect(looksLikeTweetInput('https://mobile.twitter.com/user/status/1234567890')).toBe(true);
+  });
+
+  it('puts read before its own flags', () => {
+    const result = resolveCliInvocation(['--plain', '--json', '1234567890'], known);
+    expect(result.argv).toEqual(['node', 'bird', '--plain', 'read', '--json', '1234567890']);
+  });
+
   it('does not rewrite when a known command is provided', () => {
     const result = resolveCliInvocation(['read', 'https://x.com/user/status/1234567890'], known);
     expect(result.argv).toBeNull();

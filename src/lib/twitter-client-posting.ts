@@ -2,6 +2,7 @@ import type { AbstractConstructor, Mixin, TwitterClientBase } from './twitter-cl
 import { TWITTER_API_BASE, TWITTER_GRAPHQL_POST_URL, TWITTER_STATUS_UPDATE_URL } from './twitter-client-constants.js';
 import { buildTweetCreateFeatures } from './twitter-client-features.js';
 import type { CreateTweetResponse, TweetResult } from './twitter-client-types.js';
+import { unwrapTweetResult } from './twitter-client-utils.js';
 
 export interface TwitterClientPostingMethods {
   tweet(text: string, mediaIds?: string[]): Promise<TweetResult>;
@@ -64,103 +65,51 @@ export function withPosting<TBase extends AbstractConstructor<TwitterClientBase>
       features: Record<string, boolean>,
     ): Promise<TweetResult> {
       await this.ensureClientUserId();
-      let queryId = await this.getQueryId('CreateTweet');
-      let urlWithOperation = `${TWITTER_API_BASE}/${queryId}/CreateTweet`;
 
-      const buildBody = () => JSON.stringify({ variables, features, queryId });
-      let body = buildBody();
-
-      try {
-        const headers = { ...this.getHeaders(), referer: 'https://x.com/compose/post' };
-        let response = await this.fetchWithTimeout(urlWithOperation, {
-          method: 'POST',
-          headers,
-          body,
-        });
-
-        // Twitter increasingly prefers POST to /i/api/graphql with queryId in the payload.
-        // If the operation URL 404s, retry the generic endpoint.
-        if (response.status === 404) {
-          await this.refreshQueryIds();
-          queryId = await this.getQueryId('CreateTweet');
-          urlWithOperation = `${TWITTER_API_BASE}/${queryId}/CreateTweet`;
-          body = buildBody();
-
-          response = await this.fetchWithTimeout(urlWithOperation, {
+      const post = async (useOperationUrl = true): Promise<Response> => {
+        const queryId = await this.getQueryId('CreateTweet');
+        return this.fetchWithTimeout(
+          useOperationUrl ? `${TWITTER_API_BASE}/${queryId}/CreateTweet` : TWITTER_GRAPHQL_POST_URL,
+          {
             method: 'POST',
             headers: { ...this.getHeaders(), referer: 'https://x.com/compose/post' },
-            body,
-          });
+            body: JSON.stringify({ variables, features, queryId }),
+          },
+        );
+      };
 
-          if (response.status === 404) {
-            const retry = await this.fetchWithTimeout(TWITTER_GRAPHQL_POST_URL, {
-              method: 'POST',
-              headers: { ...this.getHeaders(), referer: 'https://x.com/compose/post' },
-              body,
-            });
-
-            if (!retry.ok) {
-              const text = await retry.text();
-              return { success: false, error: `HTTP ${retry.status}: ${text.slice(0, 200)}` };
-            }
-
-            const data = (await retry.json()) as CreateTweetResponse;
-
-            if (data.errors && data.errors.length > 0) {
-              const fallback = await this.tryStatusUpdateFallback(data.errors, variables);
-              if (fallback) {
-                return fallback;
-              }
-              return { success: false, error: this.formatErrors(data.errors) };
-            }
-
-            const tweetId = data.data?.create_tweet?.tweet_results?.result?.rest_id;
-            if (tweetId) {
-              return { success: true, tweetId };
-            }
-
-            return { success: false, error: 'Tweet created but no ID returned' };
-          }
+      try {
+        let response = await post();
+        if (response.status === 404) {
+          await this.refreshQueryIds();
+          response = await post();
+        }
+        // X also accepts the generic GraphQL endpoint with queryId in the payload.
+        if (response.status === 404) {
+          response = await post(false);
         }
 
         if (!response.ok) {
           const text = await response.text();
-          return {
-            success: false,
-            error: `HTTP ${response.status}: ${text.slice(0, 200)}`,
-          };
+          return { success: false, error: `HTTP ${response.status}: ${text.slice(0, 200)}` };
         }
 
         const data = (await response.json()) as CreateTweetResponse;
 
+        // Check for an ID before errors: reporting a created tweet as failed invites a duplicate post.
+        const tweetId = unwrapTweetResult(data.data?.create_tweet?.tweet_results?.result)?.rest_id;
+        if (tweetId) {
+          return { success: true, tweetId };
+        }
+
         if (data.errors && data.errors.length > 0) {
           const fallback = await this.tryStatusUpdateFallback(data.errors, variables);
-          if (fallback) {
-            return fallback;
-          }
-          return {
-            success: false,
-            error: this.formatErrors(data.errors),
-          };
+          return fallback ?? { success: false, error: this.formatErrors(data.errors) };
         }
 
-        const tweetId = data.data?.create_tweet?.tweet_results?.result?.rest_id;
-        if (tweetId) {
-          return {
-            success: true,
-            tweetId,
-          };
-        }
-
-        return {
-          success: false,
-          error: 'Tweet created but no ID returned',
-        };
+        return { success: false, error: 'Tweet created but no ID returned' };
       } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
+        return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
     }
 

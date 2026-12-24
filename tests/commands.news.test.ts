@@ -37,11 +37,11 @@ describe('news command', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`exit ${code}`);
     }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
       await expect(program.parseAsync(['node', 'bird', 'news', '--count', '0'])).rejects.toThrow('exit 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--count must be a positive number'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Expected a positive integer.'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();
@@ -53,11 +53,11 @@ describe('news command', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`exit ${code}`);
     }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
       await expect(program.parseAsync(['node', 'bird', 'news', '--count', '-5'])).rejects.toThrow('exit 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--count must be a positive number'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Expected a positive integer.'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();
@@ -69,11 +69,11 @@ describe('news command', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`exit ${code}`);
     }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
       await expect(program.parseAsync(['node', 'bird', 'news', '--count', 'abc'])).rejects.toThrow('exit 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--count must be a positive number'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Expected a positive integer.'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();
@@ -85,11 +85,11 @@ describe('news command', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`exit ${code}`);
     }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
       await expect(program.parseAsync(['node', 'bird', 'news', '--tweets-per-item', '0'])).rejects.toThrow('exit 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--tweets-per-item must be a positive number'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Expected a positive integer.'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();
@@ -101,11 +101,11 @@ describe('news command', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`exit ${code}`);
     }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
       await expect(program.parseAsync(['node', 'bird', 'news', '--tweets-per-item', '-3'])).rejects.toThrow('exit 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--tweets-per-item must be a positive number'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Expected a positive integer.'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();
@@ -117,11 +117,11 @@ describe('news command', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`exit ${code}`);
     }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
       await expect(program.parseAsync(['node', 'bird', 'news', '--tweets-per-item', 'xyz'])).rejects.toThrow('exit 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--tweets-per-item must be a positive number'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Expected a positive integer.'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();

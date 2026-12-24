@@ -109,16 +109,12 @@ export function registerReadCommands(program: Command, ctx: CliContext): void {
             usePagination: pagination.usePagination,
             emptyMessage: 'No replies found.',
           });
-
-          // Show pagination hint if there's more
-          if (result.nextCursor && !isJson) {
-            console.error(`${ctx.p('info')}More replies available. Use --cursor "${result.nextCursor}" to continue.`);
-          }
         }
 
         if (!result.success) {
           console.error(`${ctx.p('err')}Failed to fetch replies: ${result.error}`);
-          process.exit(1);
+          // Not process.exit(): it would cut off partial results still being written to a pipe.
+          process.exitCode = 1;
         }
       },
     );
@@ -186,18 +182,12 @@ export function registerReadCommands(program: Command, ctx: CliContext): void {
             usePagination: pagination.usePagination,
             emptyMessage: 'No thread tweets found.',
           });
-
-          // Show pagination hint if there's more
-          if (result.nextCursor && !isJson) {
-            console.error(
-              `${ctx.p('info')}More thread tweets available. Use --cursor "${result.nextCursor}" to continue.`,
-            );
-          }
         }
 
         if (!result.success) {
           console.error(`${ctx.p('err')}Failed to fetch thread: ${result.error}`);
-          process.exit(1);
+          // Not process.exit(): it would cut off partial results still being written to a pipe.
+          process.exitCode = 1;
         }
       },
     );

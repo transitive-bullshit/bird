@@ -2,6 +2,8 @@ import { normalizeHandle } from './normalize-handle.js';
 import type { AbstractConstructor, Mixin, TwitterClientBase } from './twitter-client-base.js';
 import { TWITTER_API_BASE } from './twitter-client-constants.js';
 
+const USER_NOT_FOUND_REGEX = /"code"\s*:\s*(?:17|50)\b/;
+
 /** Result of username to userId lookup */
 export interface UserLookupResult {
   success: boolean;
@@ -25,8 +27,14 @@ export function withUserLookup<TBase extends AbstractConstructor<TwitterClientBa
     }
 
     private async getUserByScreenNameGraphQL(screenName: string): Promise<UserLookupResult> {
-      // UserByScreenName query IDs observed from web client
-      const queryIds = ['xc8f1g7BYqr6VTzTbvNlGw', 'qW5u-DAuXpMEG0zA1F7UGQ', 'sLVLhk0bGj3MVFEKTdax1w'];
+      const queryIds = [
+        ...new Set([
+          await this.getQueryId('UserByScreenName'),
+          'xc8f1g7BYqr6VTzTbvNlGw',
+          'qW5u-DAuXpMEG0zA1F7UGQ',
+          'sLVLhk0bGj3MVFEKTdax1w',
+        ]),
+      ];
 
       const variables = {
         screen_name: screenName,
@@ -145,7 +153,11 @@ export function withUserLookup<TBase extends AbstractConstructor<TwitterClientBa
         return { success: false, error: `Invalid username: ${username}` };
       }
 
-      const graphqlResult = await this.getUserByScreenNameGraphQL(cleanUsername);
+      let graphqlResult = await this.getUserByScreenNameGraphQL(cleanUsername);
+      if (graphqlResult.error === 'HTTP 404') {
+        await this.refreshQueryIds();
+        graphqlResult = await this.getUserByScreenNameGraphQL(cleanUsername);
+      }
       if (graphqlResult.success) {
         return graphqlResult;
       }
@@ -172,7 +184,8 @@ export function withUserLookup<TBase extends AbstractConstructor<TwitterClientBa
 
           if (!response.ok) {
             const text = await response.text();
-            if (response.status === 404) {
+            // X also answers 404 for endpoints it has retired, so only trust its explicit error codes.
+            if (response.status === 404 && USER_NOT_FOUND_REGEX.test(text)) {
               return { success: false, error: `User @${cleanUsername} not found` };
             }
             lastError = `HTTP ${response.status}: ${text.slice(0, 200)}`;

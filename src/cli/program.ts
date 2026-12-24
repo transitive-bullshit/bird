@@ -13,6 +13,7 @@ import { registerUnbookmarkCommand } from '../commands/unbookmark.js';
 import { registerUserTweetsCommand } from '../commands/user-tweets.js';
 import { registerUserCommands } from '../commands/users.js';
 import { getCliVersion } from '../lib/version.js';
+import { nonNegativeIntOption, positiveIntOption } from './pagination.js';
 import { type CliContext, collectCookieSource } from './shared.js';
 
 export const KNOWN_COMMANDS = new Set([
@@ -114,14 +115,18 @@ export function createProgram(ctx: CliContext): Command {
   program
     .option('--auth-token <token>', 'Twitter auth_token cookie')
     .option('--ct0 <token>', 'Twitter ct0 cookie')
-    .option('--chrome-profile <name>', 'Chrome profile name for cookie extraction', ctx.config.chromeProfile)
-    .option('--firefox-profile <name>', 'Firefox profile name for cookie extraction', ctx.config.firefoxProfile)
-    .option('--cookie-timeout <ms>', 'Cookie extraction timeout in milliseconds (keychain/OS helpers)')
+    .option('--chrome-profile <name>', 'Chrome profile name for cookie extraction')
+    .option('--firefox-profile <name>', 'Firefox profile name for cookie extraction')
+    .option(
+      '--cookie-timeout <ms>',
+      'Cookie extraction timeout in milliseconds (keychain/OS helpers)',
+      positiveIntOption,
+    )
     .option('--cookie-source <source>', 'Cookie source for browser cookie extraction (repeatable)', collectCookieSource)
     .option('--media <path>', 'Attach media file (repeatable, up to 4 images or 1 video)', collect)
     .option('--alt <text>', 'Alt text for the corresponding --media (repeatable)', collect)
-    .option('--timeout <ms>', 'Request timeout in milliseconds')
-    .option('--quote-depth <depth>', 'Max quoted tweet depth (default: 1; 0 disables)')
+    .option('--timeout <ms>', 'Request timeout in milliseconds', positiveIntOption)
+    .option('--quote-depth <depth>', 'Max quoted tweet depth (default: 1; 0 disables)', nonNegativeIntOption)
     .option('--plain', 'Plain output (stable, no emoji, no color)')
     .option('--no-emoji', 'Disable emoji output')
     .option('--no-color', 'Disable ANSI colors (or set NO_COLOR)');

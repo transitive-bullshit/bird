@@ -45,11 +45,11 @@ describe('search command', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`exit ${code}`);
     }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
       await expect(program.parseAsync(['node', 'bird', 'search', 'cats', '--count', '0'])).rejects.toThrow('exit 1');
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid --count. Expected a positive integer.'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Expected a positive integer.'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();
@@ -61,59 +61,60 @@ describe('search command', () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new Error(`exit ${code}`);
     }) as never);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
       await expect(program.parseAsync(['node', 'bird', 'search', 'cats', '--all', '--max-pages', '0'])).rejects.toThrow(
         'exit 1',
       );
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Invalid --max-pages. Expected a positive integer.'),
-      );
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Expected a positive integer.'));
     } finally {
       exitSpy.mockRestore();
       errorSpy.mockRestore();
     }
   });
 
-  it('uses paged search when --all is set', async () => {
+  it.each([
+    { name: '--all fetches without a limit', args: ['--all'], limit: Number.POSITIVE_INFINITY, cursor: undefined },
+    { name: '--cursor resumes for --count more tweets', args: ['--cursor', 'c1', '-n', '7'], limit: 7, cursor: 'c1' },
+    {
+      name: '--cursor with --max-pages is limited by pages',
+      args: ['--cursor', 'c1', '--max-pages', '2'],
+      limit: Number.POSITIVE_INFINITY,
+      cursor: 'c1',
+    },
+  ])('$name', async ({ args, limit, cursor }) => {
     registerSearchCommands(program, mockContext as CliContext);
-    const getAllSpy = vi
-      .spyOn(TwitterClient.prototype, 'getAllSearchResults')
-      .mockResolvedValue({ success: true, tweets: [] });
     const searchSpy = vi.spyOn(TwitterClient.prototype, 'search').mockResolvedValue({ success: true, tweets: [] });
 
     try {
-      await program.parseAsync(['node', 'bird', 'search', 'cats', '--all', '--json']);
-      expect(getAllSpy).toHaveBeenCalledWith('cats', expect.objectContaining({ includeRaw: false }));
-      expect(searchSpy).not.toHaveBeenCalled();
+      await program.parseAsync(['node', 'bird', 'search', 'cats', '--json', ...args]);
+      expect(searchSpy).toHaveBeenCalledWith('cats', limit, expect.objectContaining({ cursor, wholePages: true }));
       expect(mockContext.printTweetsResult).toHaveBeenCalledWith(expect.objectContaining({ tweets: [] }), {
         json: true,
         usePagination: true,
         emptyMessage: 'No tweets found.',
       });
     } finally {
-      getAllSpy.mockRestore();
       searchSpy.mockRestore();
     }
   });
 
-  it('uses cursor pagination when --cursor is set', async () => {
+  it('prints partial results before failing', async () => {
     registerSearchCommands(program, mockContext as CliContext);
-    const getAllSpy = vi
-      .spyOn(TwitterClient.prototype, 'getAllSearchResults')
-      .mockResolvedValue({ success: true, tweets: [] });
+    const partial = { success: false as const, error: 'HTTP 500', tweets: [], nextCursor: 'c2' };
+    const searchSpy = vi.spyOn(TwitterClient.prototype, 'search').mockResolvedValue(partial);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     try {
-      await program.parseAsync(['node', 'bird', 'search', 'cats', '--cursor', 'cursor-1']);
-      expect(getAllSpy).toHaveBeenCalledWith('cats', expect.objectContaining({ cursor: 'cursor-1' }));
-      expect(mockContext.printTweetsResult).toHaveBeenCalledWith(expect.objectContaining({ tweets: [] }), {
-        json: false,
-        usePagination: true,
-        emptyMessage: 'No tweets found.',
-      });
+      await program.parseAsync(['node', 'bird', 'search', 'cats', '--all']);
+      expect(process.exitCode).toBe(1);
+      expect(mockContext.printTweetsResult).toHaveBeenCalledWith(partial, expect.anything());
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('HTTP 500'));
     } finally {
-      getAllSpy.mockRestore();
+      searchSpy.mockRestore();
+      process.exitCode = undefined;
+      errorSpy.mockRestore();
     }
   });
 });
