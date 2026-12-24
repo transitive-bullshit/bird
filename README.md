@@ -20,4 +20,4 @@ To get started with an agent:
 
 > Read AGENTS.md, install with `pnpm install --frozen-lockfile`, and run `pnpm check`. Use `pnpm dev --help` to inspect the CLI before making changes.
 
-MIT licensed; original work by Peter Steinberger.
+MIT © 2027 [Travis Fischer](https://transitivebullsh.it). Original work © 2025 Peter Steinberger.
