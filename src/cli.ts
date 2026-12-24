@@ -28,8 +28,9 @@ if (showHelp) {
   process.exit(0);
 }
 
-if (argv) {
-  program.parse(argv);
-} else {
-  program.parse(['node', 'bird', ...normalizedArgs]);
+try {
+  await program.parseAsync(argv ?? ['node', 'bird', ...normalizedArgs]);
+} catch (error) {
+  console.error(`${ctx.p('err')}${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
 }

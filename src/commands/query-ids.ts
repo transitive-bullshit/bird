@@ -6,6 +6,7 @@ import {
   refreshFeatureOverridesCache,
 } from '../lib/runtime-features.js';
 import { runtimeQueryIds } from '../lib/runtime-query-ids.js';
+import { TwitterClient } from '../lib/twitter-client.js';
 
 function countFeatureOverrides(overrides: FeatureOverrides): number {
   let count = 0;
@@ -25,24 +26,32 @@ export function registerQueryIdsCommand(program: Command, ctx: CliContext): void
     .command('query-ids')
     .description('Show or refresh cached Twitter GraphQL query IDs')
     .option('--json', 'Output as JSON')
-    .option('--fresh', 'Force refresh (downloads X client bundles)', false)
+    .option('--fresh', 'Force refresh (requires X credentials)', false)
     .action(async (cmdOpts: { json?: boolean; fresh?: boolean }) => {
-      const operations = [
-        'CreateTweet',
-        'CreateRetweet',
-        'FavoriteTweet',
-        'TweetDetail',
-        'SearchTimeline',
-        'UserArticlesTweets',
-        'Bookmarks',
-        'Following',
-        'Followers',
-        'Likes',
-      ];
-
       if (cmdOpts.fresh) {
+        const opts = program.opts();
+        const { cookies, warnings } = await ctx.resolveCredentialsFromOptions(opts);
+        for (const warning of warnings) {
+          console.error(`${ctx.p('warn')}${warning}`);
+        }
+        if (!cookies.authToken || !cookies.ct0) {
+          console.error(`${ctx.p('err')}Missing required credentials`);
+          process.exit(1);
+        }
+        const client = new TwitterClient({ cookies, timeoutMs: ctx.resolveTimeoutFromOptions(opts) });
         console.error(`${ctx.p('info')}Refreshing GraphQL query IDs…`);
-        await runtimeQueryIds.refresh(operations, { force: true });
+        const startedAt = Date.now();
+        try {
+          const refreshed = await client.updateQueryIdCache();
+          if (!refreshed || Date.parse(refreshed.snapshot.fetchedAt) < startedAt) {
+            throw new Error('X client bundles contained no known operations');
+          }
+        } catch (error) {
+          console.error(
+            `${ctx.p('err')}Failed to refresh query IDs: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          process.exit(1);
+        }
         console.error(`${ctx.p('info')}Refreshing feature overrides…`);
         await refreshFeatureOverridesCache();
       }

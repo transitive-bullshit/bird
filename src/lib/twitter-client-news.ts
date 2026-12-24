@@ -3,8 +3,17 @@ import { TWITTER_API_BASE } from './twitter-client-constants.js';
 import { buildExploreFeatures } from './twitter-client-features.js';
 import type { SearchResult, TweetData } from './twitter-client-types.js';
 
-const POST_COUNT_REGEX = /[\d.]+[KMB]?\s*posts?/i;
-const POST_COUNT_MATCH_REGEX = /([\d.]+)([KMB]?)\s*posts?/i;
+const POST_COUNT_REGEX = /([\d.,]+)([KMB]?)\s*posts?/i;
+const POST_COUNT_MULTIPLIERS: Record<string, number> = { K: 1_000, M: 1_000_000, B: 1_000_000_000 };
+
+function parsePostCount(text: string): number | undefined {
+  const match = POST_COUNT_REGEX.exec(text);
+  if (!match) {
+    return undefined;
+  }
+  const count = Number.parseFloat(match[1].replaceAll(',', '')) * (POST_COUNT_MULTIPLIERS[match[2].toUpperCase()] ?? 1);
+  return Number.isFinite(count) ? Math.round(count) : undefined;
+}
 
 // Timeline IDs for different Explore tabs
 const TIMELINE_IDS = {
@@ -87,6 +96,7 @@ export function withNews<TBase extends AbstractConstructor<TwitterClientBase>>(
 
       const allItems: NewsItem[] = [];
       const seenHeadlines = new Set<string>();
+      let lastError: string | undefined;
 
       // Fetch from each tab
       for (const tab of tabs) {
@@ -119,11 +129,12 @@ export function withNews<TBase extends AbstractConstructor<TwitterClientBase>>(
             console.error(`[getNews] Error fetching tab ${tab}:`, error);
           }
           // Continue with other tabs
+          lastError = error instanceof Error ? error.message : String(error);
         }
       }
 
       if (allItems.length === 0) {
-        return { success: false, error: 'No news items found' };
+        return { success: false, error: lastError ?? 'No news items found' };
       }
 
       // Limit to requested count
@@ -292,7 +303,9 @@ export function withNews<TBase extends AbstractConstructor<TwitterClientBase>>(
     ): NewsItem | null {
       const headline = itemContent.name || itemContent.title;
 
-      if (!headline) {
+      const eventUrl: string = itemContent.eventSummaryUrl?.url ?? '';
+      const isPromoted = Boolean(itemContent.promotedMetadata) || eventUrl.includes('src=promoted_trend_click');
+      if (!headline || isPromoted) {
         return null;
       }
 
@@ -334,46 +347,16 @@ export function withNews<TBase extends AbstractConstructor<TwitterClientBase>>(
         for (const part of parts) {
           if (part.includes('ago')) {
             timeAgo = part;
-          } else if (part.match(POST_COUNT_REGEX)) {
-            const match = part.match(POST_COUNT_MATCH_REGEX);
-            if (match) {
-              let num = Number.parseFloat(match[1]);
-              const suffix = match[2]?.toUpperCase();
-
-              if (suffix === 'K') {
-                num *= 1000;
-              } else if (suffix === 'M') {
-                num *= 1_000_000;
-              } else if (suffix === 'B') {
-                num *= 1_000_000_000;
-              }
-
-              postCount = Math.round(num);
-            }
+          } else if (POST_COUNT_REGEX.test(part)) {
+            postCount = parsePostCount(part);
           } else {
             category = part;
           }
         }
       }
 
-      // Parse trend metadata
       if (trendMetadata?.meta_description) {
-        const metaDesc = trendMetadata.meta_description;
-        const postMatch = metaDesc.match(POST_COUNT_MATCH_REGEX);
-        if (postMatch) {
-          let num = Number.parseFloat(postMatch[1]);
-          const suffix = postMatch[2]?.toUpperCase();
-
-          if (suffix === 'K') {
-            num *= 1000;
-          } else if (suffix === 'M') {
-            num *= 1_000_000;
-          } else if (suffix === 'B') {
-            num *= 1_000_000_000;
-          }
-
-          postCount = Math.round(num);
-        }
+        postCount = parsePostCount(trendMetadata.meta_description) ?? postCount;
       }
 
       if (trendMetadata?.domain_context && (category === 'Trending' || category === 'News')) {

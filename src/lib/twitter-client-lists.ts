@@ -1,17 +1,18 @@
 // ABOUTME: Mixin for Twitter Lists GraphQL operations.
 // ABOUTME: Provides methods to fetch user's owned lists, memberships, and list timelines.
 
+import { paginateTweets } from './paginate-cursor.js';
 import type { AbstractConstructor, Mixin, TwitterClientBase } from './twitter-client-base.js';
 import { TWITTER_API_BASE } from './twitter-client-constants.js';
 import { buildListsFeatures } from './twitter-client-features.js';
-import type { TimelineFetchOptions, TimelinePaginationOptions } from './twitter-client-timelines.js';
-import type { GraphqlTweetResult, ListsResult, SearchResult, TweetData, TwitterList } from './twitter-client-types.js';
+import type { TimelinePaginationOptions } from './twitter-client-timelines.js';
+import type { GraphqlTweetResult, ListsResult, SearchResult, TwitterList } from './twitter-client-types.js';
 import { extractCursorFromInstructions, parseTweetsFromInstructions } from './twitter-client-utils.js';
 
 export interface TwitterClientListMethods {
   getOwnedLists(count?: number): Promise<ListsResult>;
   getListMemberships(count?: number): Promise<ListsResult>;
-  getListTimeline(listId: string, count?: number, options?: TimelineFetchOptions): Promise<SearchResult>;
+  getListTimeline(listId: string, count?: number, options?: TimelinePaginationOptions): Promise<SearchResult>;
   getAllListTimeline(listId: string, options?: TimelinePaginationOptions): Promise<SearchResult>;
 }
 
@@ -27,6 +28,10 @@ interface GraphqlListResult {
     result?: {
       rest_id?: string;
       legacy?: {
+        screen_name?: string;
+        name?: string;
+      };
+      core?: {
         screen_name?: string;
         name?: string;
       };
@@ -51,8 +56,8 @@ function parseList(listResult: GraphqlListResult): TwitterList | null {
     owner: owner
       ? {
           id: owner.rest_id ?? '',
-          username: owner.legacy?.screen_name ?? '',
-          name: owner.legacy?.name ?? '',
+          username: owner.legacy?.screen_name ?? owner.core?.screen_name ?? '',
+          name: owner.legacy?.name ?? owner.core?.name ?? '',
         }
       : undefined,
   };
@@ -189,11 +194,11 @@ export function withLists<TBase extends AbstractConstructor<TwitterClientBase>>(
               errors?: Array<{ message: string }>;
             };
 
-            if (data.errors && data.errors.length > 0) {
+            const instructions = data.data?.user?.result?.timeline?.timeline?.instructions;
+            if (data.errors && data.errors.length > 0 && !instructions) {
               return { success: false as const, error: data.errors.map((e) => e.message).join(', '), had404 };
             }
 
-            const instructions = data.data?.user?.result?.timeline?.timeline?.instructions;
             const lists = parseListsFromInstructions(instructions);
 
             return { success: true as const, lists, had404 };
@@ -293,11 +298,11 @@ export function withLists<TBase extends AbstractConstructor<TwitterClientBase>>(
               errors?: Array<{ message: string }>;
             };
 
-            if (data.errors && data.errors.length > 0) {
+            const instructions = data.data?.user?.result?.timeline?.timeline?.instructions;
+            if (data.errors && data.errors.length > 0 && !instructions) {
               return { success: false as const, error: data.errors.map((e) => e.message).join(', '), had404 };
             }
 
-            const instructions = data.data?.user?.result?.timeline?.timeline?.instructions;
             const lists = parseListsFromInstructions(instructions);
 
             return { success: true as const, lists, had404 };
@@ -329,7 +334,7 @@ export function withLists<TBase extends AbstractConstructor<TwitterClientBase>>(
     /**
      * Get tweets from a list timeline
      */
-    async getListTimeline(listId: string, count = 20, options: TimelineFetchOptions = {}): Promise<SearchResult> {
+    async getListTimeline(listId: string, count = 20, options: TimelinePaginationOptions = {}): Promise<SearchResult> {
       return this.getListTimelinePaged(listId, count, options);
     }
 
@@ -349,13 +354,7 @@ export function withLists<TBase extends AbstractConstructor<TwitterClientBase>>(
       options: TimelinePaginationOptions = {},
     ): Promise<SearchResult> {
       const features = buildListsFeatures();
-      const pageSize = 20;
-      const seen = new Set<string>();
-      const tweets: TweetData[] = [];
-      let cursor: string | undefined = options.cursor;
-      let nextCursor: string | undefined;
-      let pagesFetched = 0;
-      const { includeRaw = false, maxPages } = options;
+      const { includeRaw = false } = options;
 
       const fetchPage = async (pageCount: number, pageCursor?: string) => {
         let lastError: string | undefined;
@@ -416,11 +415,11 @@ export function withLists<TBase extends AbstractConstructor<TwitterClientBase>>(
               errors?: Array<{ message: string }>;
             };
 
-            if (data.errors && data.errors.length > 0) {
+            const instructions = data.data?.list?.tweets_timeline?.timeline?.instructions;
+            if (data.errors && data.errors.length > 0 && !instructions) {
               return { success: false as const, error: data.errors.map((e) => e.message).join(', '), had404 };
             }
 
-            const instructions = data.data?.list?.tweets_timeline?.timeline?.instructions;
             const pageTweets = parseTweetsFromInstructions(instructions, { quoteDepth: this.quoteDepth, includeRaw });
             const nextCursor = extractCursorFromInstructions(instructions);
 
@@ -449,42 +448,7 @@ export function withLists<TBase extends AbstractConstructor<TwitterClientBase>>(
         return { success: false as const, error: firstAttempt.error };
       };
 
-      const unlimited = limit === Number.POSITIVE_INFINITY;
-      while (unlimited || tweets.length < limit) {
-        const pageCount = unlimited ? pageSize : Math.min(pageSize, limit - tweets.length);
-        const page = await fetchWithRefresh(pageCount, cursor);
-        if (!page.success) {
-          return { success: false, error: page.error };
-        }
-        pagesFetched += 1;
-
-        let added = 0;
-        for (const tweet of page.tweets) {
-          if (seen.has(tweet.id)) {
-            continue;
-          }
-          seen.add(tweet.id);
-          tweets.push(tweet);
-          added += 1;
-          if (!unlimited && tweets.length >= limit) {
-            break;
-          }
-        }
-
-        const pageCursor = page.cursor;
-        if (!pageCursor || pageCursor === cursor || page.tweets.length === 0 || added === 0) {
-          nextCursor = undefined;
-          break;
-        }
-        if (maxPages && pagesFetched >= maxPages) {
-          nextCursor = pageCursor;
-          break;
-        }
-        cursor = pageCursor;
-        nextCursor = pageCursor;
-      }
-
-      return { success: true, tweets, nextCursor };
+      return paginateTweets({ ...options, limit, fetchPage: fetchWithRefresh });
     }
   }
 

@@ -1,3 +1,5 @@
+import type { SearchResult, TweetData } from './twitter-client-types.js';
+
 export type CursorPage<T> =
   | {
       success: true;
@@ -70,4 +72,63 @@ export async function paginateCursor<T>(opts: {
 
     cursor = pageCursor;
   }
+}
+
+export type TweetPage = { success: true; tweets: TweetData[]; cursor?: string } | { success: false; error: string };
+
+const TWEET_PAGE_SIZE = 20;
+
+/** Collect timeline pages until `limit` tweets, `maxPages`, or the end of the timeline. */
+export async function paginateTweets(opts: {
+  limit: number;
+  cursor?: string;
+  maxPages?: number;
+  /** Keep the page that crosses `limit` intact, so resuming from `nextCursor` skips nothing. */
+  wholePages?: boolean;
+  pageDelayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  fetchPage: (pageCount: number, cursor?: string) => Promise<TweetPage>;
+}): Promise<SearchResult> {
+  const { limit, maxPages, wholePages = false, pageDelayMs = 0 } = opts;
+  const seen = new Set<string>();
+  const tweets: TweetData[] = [];
+  let cursor = opts.cursor;
+  let pagesFetched = 0;
+
+  while (tweets.length < limit) {
+    if (pagesFetched > 0 && pageDelayMs > 0) {
+      await opts.sleep?.(pageDelayMs);
+    }
+
+    const page = await opts.fetchPage(Math.min(TWEET_PAGE_SIZE, limit - tweets.length), cursor);
+    if (!page.success) {
+      return tweets.length > 0
+        ? { success: false, error: page.error, tweets, nextCursor: cursor }
+        : { success: false, error: page.error };
+    }
+    pagesFetched += 1;
+
+    let added = 0;
+    for (const tweet of page.tweets) {
+      if (!wholePages && tweets.length >= limit) {
+        break;
+      }
+      if (seen.has(tweet.id)) {
+        continue;
+      }
+      seen.add(tweet.id);
+      tweets.push(tweet);
+      added += 1;
+    }
+
+    if (!page.cursor || page.cursor === cursor || added === 0) {
+      return { success: true, tweets, nextCursor: undefined };
+    }
+    cursor = page.cursor;
+    if (maxPages && pagesFetched >= maxPages) {
+      break;
+    }
+  }
+
+  return { success: true, tweets, nextCursor: cursor };
 }

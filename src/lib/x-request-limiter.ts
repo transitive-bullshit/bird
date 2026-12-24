@@ -54,6 +54,7 @@ function getCooldownUntil(response: Response, now: number): number {
 /** Account-scoped pacing shared by CLI invocations and library clients on this machine. */
 export class XRequestLimiter {
   private readonly statePath: string;
+  private pendingCooldownUntil = 0;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -65,25 +66,44 @@ export class XRequestLimiter {
     this.statePath = join(stateDirectory, `${accountKey}.json`);
   }
 
-  async run(url: string, request: () => Promise<Response>): Promise<Response> {
+  /** `request` calls `onHeaders` as soon as headers arrive, so a failed body download still records its cooldown. */
+  async run(url: string, request: (onHeaders: (response: Response) => void) => Promise<Response>): Promise<Response> {
     const kind = classifyRequest(url);
     if (!kind) {
-      return request();
+      return request(() => {});
     }
     const pending = this.queue.then(async () => {
       await this.waitForTurn(kind.search);
-      const response = await request();
-      const cooldownUntil = getCooldownUntil(response, Date.now());
-      if (cooldownUntil > 0) {
-        await this.updateState((state) => {
-          state.cooldownUntil = Math.max(state.cooldownUntil, cooldownUntil);
+      let headers: Response | undefined;
+      try {
+        const response = await request((received) => {
+          headers = received;
         });
+        headers ??= response;
+        return response;
+      } finally {
+        if (headers) {
+          await this.saveCooldown(getCooldownUntil(headers, Date.now()));
+        }
       }
-      return response;
     });
     // A failed request still consumes its slot, but must not poison subsequent calls.
     this.queue = pending.catch(() => {});
     return pending;
+  }
+
+  private async saveCooldown(cooldownUntil: number): Promise<void> {
+    if (cooldownUntil <= 0) {
+      return;
+    }
+    this.pendingCooldownUntil = Math.max(this.pendingCooldownUntil, cooldownUntil);
+    try {
+      await this.updateState(() => undefined);
+    } catch (error) {
+      // The request itself completed; failing it here could make a caller repeat a post.
+      // The cooldown stays pending and is saved before the next slot is granted.
+      console.error('[bird] Could not save rate-limit cooldown:', error instanceof Error ? error.message : error);
+    }
   }
 
   private async waitForTurn(search: boolean): Promise<void> {
@@ -114,11 +134,13 @@ export class XRequestLimiter {
     const lock = await this.acquireLock(lockPath);
     try {
       const state = await this.readState();
+      state.cooldownUntil = Math.max(state.cooldownUntil, this.pendingCooldownUntil);
       const result = update(state);
       // Rename keeps a crash during writing from truncating the previous state.
       const temporaryPath = `${this.statePath}.tmp`;
       await writeFile(temporaryPath, JSON.stringify(state), { mode: 0o600 });
       await rename(temporaryPath, this.statePath);
+      this.pendingCooldownUntil = 0;
       return result;
     } finally {
       await lock.close();

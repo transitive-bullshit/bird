@@ -1,7 +1,8 @@
+import { paginateTweets } from './paginate-cursor.js';
 import type { AbstractConstructor, Mixin, TwitterClientBase } from './twitter-client-base.js';
 import { TWITTER_API_BASE } from './twitter-client-constants.js';
 import { buildSearchFeatures } from './twitter-client-features.js';
-import type { SearchResult, TweetData } from './twitter-client-types.js';
+import type { SearchResult } from './twitter-client-types.js';
 import { extractCursorFromInstructions, parseTweetsFromInstructions } from './twitter-client-utils.js';
 
 const RAW_QUERY_MISSING_REGEX = /must be defined/i;
@@ -17,10 +18,12 @@ export interface SearchPaginationOptions extends SearchFetchOptions {
   maxPages?: number;
   /** Starting cursor for pagination (resume from previous fetch) */
   cursor?: string;
+  /** Return whole pages even when the last one exceeds the count, so `nextCursor` skips nothing. */
+  wholePages?: boolean;
 }
 
 export interface TwitterClientSearchMethods {
-  search(query: string, count?: number, options?: SearchFetchOptions): Promise<SearchResult>;
+  search(query: string, count?: number, options?: SearchPaginationOptions): Promise<SearchResult>;
   getAllSearchResults(query: string, options?: SearchPaginationOptions): Promise<SearchResult>;
 }
 
@@ -57,7 +60,7 @@ export function withSearch<TBase extends AbstractConstructor<TwitterClientBase>>
     /**
      * Search for tweets matching a query
      */
-    async search(query: string, count = 20, options: SearchFetchOptions = {}): Promise<SearchResult> {
+    async search(query: string, count = 20, options: SearchPaginationOptions = {}): Promise<SearchResult> {
       return this.searchPaged(query, count, options);
     }
 
@@ -74,13 +77,7 @@ export function withSearch<TBase extends AbstractConstructor<TwitterClientBase>>
       options: SearchPaginationOptions = {},
     ): Promise<SearchResult> {
       const features = buildSearchFeatures();
-      const pageSize = 20;
-      const seen = new Set<string>();
-      const tweets: TweetData[] = [];
-      let cursor: string | undefined = options.cursor;
-      let nextCursor: string | undefined;
-      let pagesFetched = 0;
-      const { includeRaw = false, maxPages } = options;
+      const { includeRaw = false } = options;
 
       const fetchPage = async (pageCount: number, pageCursor?: string) => {
         let lastError: string | undefined;
@@ -169,7 +166,9 @@ export function withSearch<TBase extends AbstractConstructor<TwitterClientBase>>
               errors?: Array<{ message: string; extensions?: { code?: string } }>;
             };
 
-            if (data.errors && data.errors.length > 0) {
+            const instructions = data.data?.search_by_raw_query?.search_timeline?.timeline?.instructions;
+            // X can attach errors for individual fields to an otherwise usable page.
+            if (data.errors && data.errors.length > 0 && !instructions) {
               const shouldRefreshQueryIds = data.errors.some(
                 (error) => error?.extensions?.code === 'GRAPHQL_VALIDATION_FAILED',
               );
@@ -180,7 +179,6 @@ export function withSearch<TBase extends AbstractConstructor<TwitterClientBase>>
               };
             }
 
-            const instructions = data.data?.search_by_raw_query?.search_timeline?.timeline?.instructions;
             const pageTweets = parseTweetsFromInstructions(instructions, { quoteDepth: this.quoteDepth, includeRaw });
             const nextCursor = extractCursorFromInstructions(instructions);
 
@@ -209,42 +207,7 @@ export function withSearch<TBase extends AbstractConstructor<TwitterClientBase>>
         return { success: false as const, error: firstAttempt.error };
       };
 
-      const unlimited = limit === Number.POSITIVE_INFINITY;
-      while (unlimited || tweets.length < limit) {
-        const pageCount = unlimited ? pageSize : Math.min(pageSize, limit - tweets.length);
-        const page = await fetchWithRefresh(pageCount, cursor);
-        if (!page.success) {
-          return { success: false, error: page.error };
-        }
-        pagesFetched += 1;
-
-        let added = 0;
-        for (const tweet of page.tweets) {
-          if (seen.has(tweet.id)) {
-            continue;
-          }
-          seen.add(tweet.id);
-          tweets.push(tweet);
-          added += 1;
-          if (!unlimited && tweets.length >= limit) {
-            break;
-          }
-        }
-
-        const pageCursor = page.cursor;
-        if (!pageCursor || pageCursor === cursor || page.tweets.length === 0 || added === 0) {
-          nextCursor = undefined;
-          break;
-        }
-        if (maxPages && pagesFetched >= maxPages) {
-          nextCursor = pageCursor;
-          break;
-        }
-        cursor = pageCursor;
-        nextCursor = pageCursor;
-      }
-
-      return { success: true, tweets, nextCursor };
+      return paginateTweets({ ...options, limit, fetchPage: fetchWithRefresh });
     }
   }
 

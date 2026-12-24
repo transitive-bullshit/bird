@@ -154,30 +154,26 @@ const sportsNews = await client.getNews(10, {
 - `bird search "<query>" [-n count] [--all] [--max-pages n] [--cursor string] [--json]` — search for tweets matching a query; `--max-pages` requires `--all` or `--cursor`.
 - `bird mentions [-n count] [--user @handle] [--json]` — find tweets mentioning a user (defaults to the authenticated user).
 - `bird user-tweets <@handle> [-n count] [--cursor string] [--max-pages n] [--delay ms] [--json]` — get tweets from a user's profile timeline.
-- `bird bookmarks [-n count] [--folder-id id] [--all] [--max-pages n] [--json]` — list your bookmarked tweets (or a specific bookmark folder); `--max-pages` requires `--all`.
+- `bird bookmarks [-n count] [--folder-id id] [--all] [--max-pages n] [--cursor string] [--json]` — list your bookmarked tweets (or a specific bookmark folder); `--max-pages` requires `--all` or `--cursor`.
 - `bird unbookmark <tweet-id-or-url...>` — remove one or more bookmarks by tweet ID or URL.
-- `bird likes [-n count] [--json]` — list your liked tweets.
+- `bird likes [-n count] [--all] [--max-pages n] [--cursor string] [--json]` — list your liked tweets.
+- `bird home [-n count] [--following] [--json]` — read your For You (or Following) timeline.
+- `bird lists [--member-of] [-n count] [--json]` — list the X lists you own (or belong to).
 - `bird news [-n count] [--ai-only] [--with-tweets] [--tweets-per-item n] [--for-you] [--news-only] [--sports] [--entertainment] [--trending-only] [--json]` — fetch news and trending topics from X's Explore tabs.
 - `bird trending` — alias for `news` command.
 - `bird list-timeline <list-id-or-url> [-n count] [--all] [--max-pages n] [--cursor string] [--json]` — get tweets from a list timeline; `--max-pages` implies `--all`.
-- `bird following [--user <userId>] [-n count] [--json]` — list users that you (or another user) follow.
-- `bird followers [--user <userId>] [-n count] [--json]` — list users that follow you (or another user).
+- `bird following [--user <userId>] [-n count] [--all] [--max-pages n] [--cursor string] [--json]` — list users that you (or another user) follow.
+- `bird followers [--user <userId>] [-n count] [--all] [--max-pages n] [--cursor string] [--json]` — list users that follow you (or another user).
 - `bird whoami` — print which Twitter account your cookies belong to.
 - `bird check` — show which credentials are available and where they were sourced from.
- - `bird likes [-n count] [--json]` — list your liked tweets.
- - `bird news [-n count] [--ai-only] [--with-tweets] [--tweets-per-item n] [--for-you] [--news-only] [--sports] [--entertainment] [--trending-only] [--json]` — fetch news and trending topics from X's Explore tabs (fetches from For You, News, Sports, and Entertainment tabs by default).
- - `bird trending` — alias for `news` command.
- - `bird list-timeline <list-id-or-url> [-n count] [--all] [--max-pages n] [--cursor string] [--json]` — get tweets from a list timeline; `--max-pages` implies `--all`.
- - `bird following [--user <userId>] [-n count] [--json]` — list users that you (or another user) follow.
- - `bird followers [--user <userId>] [-n count] [--json]` — list users that follow you (or another user).
- - `bird whoami` — print which Twitter account your cookies belong to.
- - `bird check` — show which credentials are available and where they were sourced from.
+
+Pagination: `--cursor` alone resumes for about another `-n` tweets; `--all` and `--max-pages` lift the `-n` limit. Paginated runs return whole pages, so they can slightly exceed `-n`. If a later page fails, `bird` prints what it fetched and the cursor to resume from, then exits 1.
 
 Global options:
 - `--auth-token <token>`: set the `auth_token` cookie manually.
 - `--ct0 <token>`: set the `ct0` cookie manually.
 - `--cookie-source <safari|chrome|firefox>`: choose browser cookie source (repeatable; order matters).
-- `--chrome-profile <name>`: Chrome profile for cookie extraction.
+- `--chrome-profile <name>`: Chrome profile for cookie extraction. Naming a profile uses only that browser unless `--cookie-source` is given.
 - `--firefox-profile <name>`: Firefox profile for cookie extraction.
 - `--cookie-timeout <ms>`: cookie extraction timeout for keychain/OS helpers (milliseconds).
 - `--timeout <ms>`: abort requests after the given timeout (milliseconds).
@@ -202,6 +198,8 @@ Write operations:
 1. CLI flags: `--auth-token`, `--ct0`
 2. Environment variables: `AUTH_TOKEN`, `CT0` (fallback: `TWITTER_AUTH_TOKEN`, `TWITTER_CT0`)
 3. Browser cookies via `@steipete/sweet-cookie` (override via `--cookie-source` order)
+
+If only one of the two cookies is given explicitly, a browser session is used only when it matches that cookie.
 
 Browser cookie sources:
 - Safari: `~/Library/Cookies/Cookies.binarycookies` (fallback: `~/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies`)
@@ -300,15 +298,16 @@ X rotates GraphQL “query IDs” frequently. Each GraphQL operation is addresse
 - `queryId` (rotating ID baked into X’s web client bundles)
 
 `bird` ships with a baseline mapping in `src/lib/query-ids.json` (copied into `dist/` on build). At runtime,
-it can refresh that mapping by scraping X’s public web client bundles and caching the result on disk.
+it can refresh that mapping from the X Pro (`pro.x.com`) client bundles and cache the result on disk. X serves those bundles
+only to signed-in sessions, so refreshing needs credentials. The main x.com client uses different, incompatible operations.
 
 Runtime cache:
 - Default path: `~/.config/bird/query-ids-cache.json`
 - Override path: `BIRD_QUERY_IDS_CACHE=/path/to/file.json`
-- TTL: 24h (stale cache is still used, but marked “not fresh”)
+- TTL: 24h (an expired cache is ignored in favor of the bundled IDs)
 
 Auto-recovery:
-- On GraphQL `404` (query ID invalid), `bird` forces a refresh once and retries.
+- On GraphQL `404` (query ID invalid), `bird` refreshes and retries once, unless it already refreshed within the last hour.
 - For `TweetDetail`/`SearchTimeline`, `bird` also rotates through a small set of known fallback IDs to reduce
   breakage while refreshing.
 
@@ -321,7 +320,7 @@ bird query-ids --fresh
 Exit codes:
 - `0`: success
 - `1`: runtime error (network/auth/etc)
-- `2`: invalid usage/validation (e.g. bad `--user` handle)
+- `2`: invalid tweet, list, or handle arguments (invalid option values exit `1`)
 
 ## Version
 

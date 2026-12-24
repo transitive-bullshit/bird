@@ -199,7 +199,7 @@ describe('TwitterClient news API coverage', () => {
       const result = await client.getNews(10);
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('No news items found');
+      expect(result.error).toContain('HTTP 500');
     });
 
     it('returns error when API returns errors', async () => {
@@ -218,7 +218,7 @@ describe('TwitterClient news API coverage', () => {
       const result = await client.getNews(10);
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('No news items found');
+      expect(result.error).toContain('Rate limited');
     });
 
     it('returns error when no news items found', async () => {

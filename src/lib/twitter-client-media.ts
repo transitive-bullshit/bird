@@ -109,11 +109,13 @@ export function withMedia<TBase extends AbstractConstructor<TwitterClientBase>>(
 
         const info = finalizeBody.processing_info;
         if (info?.state && info.state !== 'succeeded') {
-          let attempts = 0;
-          while (attempts < 20) {
+          for (let attempts = 0; info.state !== 'succeeded'; attempts += 1) {
             if (info.state === 'failed') {
               const msg = info.error?.message || info.error?.name || 'Media processing failed';
               return { success: false, error: msg };
+            }
+            if (attempts >= 20) {
+              return { success: false, error: 'Media is still processing; try again later' };
             }
             const delaySecs = Number.isFinite(info.check_after_secs) ? Math.max(1, info.check_after_secs as number) : 2;
             await this.sleep(delaySecs * 1000);
@@ -145,10 +147,6 @@ export function withMedia<TBase extends AbstractConstructor<TwitterClientBase>>(
             info.state = statusBody.processing_info.state;
             info.check_after_secs = statusBody.processing_info.check_after_secs;
             info.error = statusBody.processing_info.error;
-            if (info.state === 'succeeded') {
-              break;
-            }
-            attempts += 1;
           }
         }
 

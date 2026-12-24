@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Command } from 'commander';
+import { type Command, InvalidArgumentError } from 'commander';
 import JSON5 from 'json5';
 import kleur from 'kleur';
 import { type CookieSource, resolveCredentials } from '../lib/cookies.js';
@@ -65,6 +65,7 @@ export type CliContext = {
   extractTweetId: (tweetIdOrUrl: string) => string;
 };
 
+const TWEET_ID_REGEX = /^\d+$/;
 const COOKIE_SOURCES: CookieSource[] = ['safari', 'chrome', 'firefox'];
 
 function parseCookieSource(value: string): CookieSource {
@@ -72,7 +73,7 @@ function parseCookieSource(value: string): CookieSource {
   if (normalized === 'safari' || normalized === 'chrome' || normalized === 'firefox') {
     return normalized;
   }
-  throw new Error(`Invalid --cookie-source "${value}". Allowed: safari, chrome, firefox.`);
+  throw new InvalidArgumentError(`Invalid cookie source "${value}". Allowed: safari, chrome, firefox.`);
 }
 
 export const collectCookieSource = (value: string, previous: CookieSource[] = []): CookieSource[] => {
@@ -95,6 +96,17 @@ function resolveCookieSourceOrder(input: unknown): CookieSource[] | undefined {
     return result.length > 0 ? result : undefined;
   }
   return undefined;
+}
+
+function profileSources(profiles: { chromeProfile?: string; firefoxProfile?: string }): CookieSource[] | undefined {
+  const sources: CookieSource[] = [];
+  if (profiles.chromeProfile) {
+    sources.push('chrome');
+  }
+  if (profiles.firefoxProfile) {
+    sources.push('firefox');
+  }
+  return sources.length > 0 ? sources : undefined;
 }
 
 function resolveTimeoutMs(...values: Array<string | number | undefined | null>): number | undefined {
@@ -265,27 +277,33 @@ export function createCliContext(normalizedArgs: string[], env: NodeJS.ProcessEn
   }
 
   function resolveTimeoutFromOptions(options: { timeout?: string | number }): number | undefined {
-    return resolveTimeoutMs(options.timeout, config.timeoutMs, env.BIRD_TIMEOUT_MS);
+    return resolveTimeoutMs(options.timeout, env.BIRD_TIMEOUT_MS, config.timeoutMs);
   }
 
   function resolveCookieTimeoutFromOptions(options: { cookieTimeout?: string | number }): number | undefined {
-    return resolveTimeoutMs(options.cookieTimeout, config.cookieTimeoutMs, env.BIRD_COOKIE_TIMEOUT_MS);
+    return resolveTimeoutMs(options.cookieTimeout, env.BIRD_COOKIE_TIMEOUT_MS, config.cookieTimeoutMs);
   }
 
   function resolveQuoteDepthFromOptions(options: { quoteDepth?: string | number }): number | undefined {
-    return resolveQuoteDepth(options.quoteDepth, config.quoteDepth, env.BIRD_QUOTE_DEPTH);
+    return resolveQuoteDepth(options.quoteDepth, env.BIRD_QUOTE_DEPTH, config.quoteDepth);
   }
 
   function resolveCredentialsFromOptions(opts: CredentialsOptions): ReturnType<typeof resolveCredentials> {
+    const chromeProfile = opts.chromeProfile || config.chromeProfile;
+    const firefoxProfile = opts.firefoxProfile || config.firefoxProfile;
+    // Naming a profile picks its browser; otherwise another browser's login could win over the requested profile.
     const cookieSource = opts.cookieSource?.length
       ? opts.cookieSource
-      : (resolveCookieSourceOrder(config.cookieSource) ?? COOKIE_SOURCES);
+      : (profileSources(opts) ??
+        resolveCookieSourceOrder(config.cookieSource) ??
+        profileSources(config) ??
+        COOKIE_SOURCES);
     return resolveCredentials({
       authToken: opts.authToken,
       ct0: opts.ct0,
       cookieSource,
-      chromeProfile: opts.chromeProfile || config.chromeProfile,
-      firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
+      chromeProfile,
+      firefoxProfile,
       cookieTimeoutMs: resolveCookieTimeoutFromOptions(opts),
     });
   }
@@ -410,6 +428,18 @@ export function createCliContext(normalizedArgs: string[], env: NodeJS.ProcessEn
       return;
     }
     printTweets(tweets, { json: opts.json, emptyMessage: opts.emptyMessage });
+    if (!opts.json && opts.usePagination && result.nextCursor) {
+      console.error(`${p('info')}More results available. Use --cursor "${result.nextCursor}" to continue.`);
+    }
+  }
+
+  function parseTweetReference(input: string): string {
+    const id = extractTweetId(input);
+    if (!TWEET_ID_REGEX.test(id)) {
+      console.error(`${p('err')}Invalid tweet ID or URL: ${input}`);
+      process.exit(2);
+    }
+    return id;
   }
 
   return {
@@ -426,6 +456,6 @@ export function createCliContext(normalizedArgs: string[], env: NodeJS.ProcessEn
     loadMedia,
     printTweets,
     printTweetsResult,
-    extractTweetId,
+    extractTweetId: parseTweetReference,
   };
 }

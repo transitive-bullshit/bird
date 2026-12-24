@@ -11,7 +11,7 @@
 
 ## Next highest-impact work
 
-1. **Consolidate pagination when touching each operation.** `paginate-cursor.ts` already handles cursor progress, deduplication, and partial results, while search, bookmarks, lists, and other timelines also have custom loops. Use one pagination policy incrementally so cursor fixes have one home. Preserve count limits, resumed cursors, and partial-result semantics; these differ today.
+1. **Finish consolidating pagination.** Tweet timelines share `paginateTweets`; `replies`/`thread` use `paginateCursor`, and the `following`/`followers` commands still loop in the CLI.
 2. **Share response shapes and fixture builders.** Several operations embed large, overlapping GraphQL types, and tests repeat nested timeline payloads. Start with timeline envelopes and cursor/tweet builders; keep operation-specific payloads local. This reduces the cost of adding a field or adapting to schema drift.
 3. **Type-check the test suite incrementally.** The build checks production TypeScript, but Vitest transpiles fixtures without checking their types. A direct `tsc -p tsconfig.oxlint.json` exposes existing incomplete CLI contexts, result-union accesses without narrowing, and partial response mock types. Repair these by test family before making test type-checking mandatory; keep the production build and type-aware lint gates enabled now.
 4. **Close the coverage gap before enabling a coverage CI gate.** With the upgraded coverage tooling, the pre-change source measures 71.8% line coverage and this pass measures 72.5%, below the existing 90% target. CLI handlers dominate the gap; add mocked command-action tests rather than relying on process/help tests or lowering thresholds. The new limiter has 98.8% line coverage.

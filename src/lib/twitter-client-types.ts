@@ -34,6 +34,7 @@ export type GraphqlTweetResult = {
     favorite_count?: number;
     conversation_id_str?: string;
     in_reply_to_status_id_str?: string | null;
+    retweeted_status_result?: { result?: GraphqlTweetResult };
     entities?: {
       media?: GraphqlMediaEntity[];
     };
@@ -359,12 +360,7 @@ export interface CreateTweetResponse {
   data?: {
     create_tweet?: {
       tweet_results?: {
-        result?: {
-          rest_id?: string;
-          legacy?: {
-            full_text?: string;
-          };
-        };
+        result?: GraphqlTweetResult;
       };
     };
   };

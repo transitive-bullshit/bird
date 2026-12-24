@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Updated pnpm to 12.30.1 and all dependencies to their latest releases.
+- `--cursor` without `--all` or `--max-pages` now stops after about `-n` tweets instead of fetching everything.
+- `--chrome-profile`/`--firefox-profile` now use only that browser unless `--cookie-source` is given.
+- Environment variables now override config files, as documented.
+- Malformed numbers such as `-n 2abc` or `--timeout 5s` are rejected instead of misread or ignored.
+- `bird query-ids --fresh` and `pnpm graphql:update` need X credentials: X now serves these bundles only to signed-in sessions.
+- `bird check` no longer prints parts of the auth cookies.
+
+### Fixed
+- `whoami`, `likes`, `lists`, and every command that defaults to the current user work again after X removed its account settings endpoints.
+- Query ID refresh works with X's new web client, no longer drops recent IDs, and expired caches no longer override bundled IDs.
+- `followers`/`following --all` continue past the first page when X only answers over REST.
+- Search no longer stops after two pages, and paged results are kept when a later page fails.
+- Resuming a paginated run from its cursor no longer skips tweets, and resuming a thread from a reply works.
+- Limited-visibility tweets are no longer dropped; ads are left out of `home` and `news`; retweets show their full text.
+- An explicit `--auth-token` or `--ct0` is never replaced by a different browser session.
+- A created tweet is reported as posted even if X attaches errors to the response.
+- `--timeout` also covers stalled response bodies.
+- Media that never finishes processing is reported as an error; `--quote-depth` applies to `home` and `bookmarks`; news post counts parse thousands separators and news errors are shown.
+- Tweet arguments are validated, `bird <url>` accepts every URL that `read` does, `bird help trending` works, and `--version` no longer reports another repository's commit.
+
 ## 0.7.1 — 2026-10-05
 
 ### Changed

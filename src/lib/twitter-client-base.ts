@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { runtimeQueryIds } from './runtime-query-ids.js';
+import { type RuntimeQueryIdSnapshotInfo, runtimeQueryIds } from './runtime-query-ids.js';
 import { type OperationName, QUERY_IDS, TARGET_QUERY_ID_OPERATIONS } from './twitter-client-constants.js';
 import type { CurrentUserResult, TwitterClientOptions } from './twitter-client-types.js';
 import { normalizeQuoteDepth } from './twitter-client-utils.js';
@@ -12,6 +12,16 @@ export type AbstractConstructor<T = object> = abstract new (...args: any[]) => T
 export type Mixin<TBase extends AbstractConstructor<TwitterClientBase>, TAdded> = abstract new (
   ...args: ConstructorParameters<TBase>
 ) => TwitterClientBase & TAdded;
+
+const RECENT_REFRESH_MS = 60 * 60 * 1000;
+
+async function bufferResponse(response: Response): Promise<Response> {
+  if (!(response instanceof Response) || !response.body) {
+    return response;
+  }
+  const { status, statusText, headers } = response;
+  return new Response(await response.arrayBuffer(), { status, statusText, headers });
+}
 
 export abstract class TwitterClientBase {
   protected authToken: string;
@@ -58,10 +68,20 @@ export abstract class TwitterClientBase {
       return;
     }
     try {
-      await runtimeQueryIds.refresh(TARGET_QUERY_ID_OPERATIONS, { force: true });
+      // Some operations 404 even with current IDs; don't download the bundles again for each of those.
+      await this.updateQueryIdCache({ maxAgeMs: RECENT_REFRESH_MS });
     } catch {
       // ignore refresh failures; callers will fall back to baked-in IDs
     }
+  }
+
+  /** Rediscover GraphQL query IDs with this session and update the on-disk cache. */
+  async updateQueryIdCache(options: { maxAgeMs?: number } = {}): Promise<RuntimeQueryIdSnapshotInfo | null> {
+    return runtimeQueryIds.refresh(TARGET_QUERY_ID_OPERATIONS, {
+      force: true,
+      maxAgeMs: options.maxAgeMs,
+      fetchPage: (url) => this.fetchWithTimeout(url, { headers: this.getPageHeaders() }),
+    });
   }
 
   protected async getTweetDetailQueryIds(): Promise<string[]> {
@@ -75,10 +95,14 @@ export abstract class TwitterClientBase {
   }
 
   protected async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-    return this.requestLimiter.run(url, () => this.fetchRequest(url, init));
+    return this.requestLimiter.run(url, (onHeaders) => this.fetchRequest(url, init, onHeaders));
   }
 
-  private async fetchRequest(url: string, init: RequestInit): Promise<Response> {
+  private async fetchRequest(
+    url: string,
+    init: RequestInit,
+    onHeaders: (response: Response) => void,
+  ): Promise<Response> {
     if (!this.timeoutMs || this.timeoutMs <= 0) {
       return fetch(url, init);
     }
@@ -87,7 +111,10 @@ export abstract class TwitterClientBase {
     const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
-      return await fetch(url, { ...init, signal });
+      const response = await fetch(url, { ...init, signal });
+      onHeaders(response);
+      // Buffer the body here so a stalled download is aborted too, not just stalled headers.
+      return await bufferResponse(response);
     } finally {
       clearTimeout(timeoutId);
     }
@@ -95,6 +122,11 @@ export abstract class TwitterClientBase {
 
   protected getHeaders(): Record<string, string> {
     return this.getJsonHeaders();
+  }
+
+  /** Headers for loading an HTML page as the signed-in user. */
+  protected getPageHeaders(): Record<string, string> {
+    return { accept: 'text/html', cookie: this.cookieHeader, 'user-agent': this.userAgent };
   }
 
   protected createTransactionId(): string {

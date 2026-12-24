@@ -10,6 +10,7 @@ import {
   firstText,
   mapTweetResult,
   parseTweetsFromInstructions,
+  unwrapTweetResult,
 } from './twitter-client-utils.js';
 
 /** Options for tweet fetching methods */
@@ -292,7 +293,7 @@ export function withTweetDetails<TBase extends AbstractConstructor<TwitterClient
       }
 
       const tweetResult =
-        (response.data.tweetResult as { result?: GraphqlTweetResult } | undefined)?.result ??
+        unwrapTweetResult((response.data.tweetResult as { result?: GraphqlTweetResult } | undefined)?.result) ??
         findTweetInInstructions(
           response.data.threaded_conversation_with_injections_v2?.instructions as
             | Array<{
@@ -434,7 +435,15 @@ export function withTweetDetails<TBase extends AbstractConstructor<TwitterClient
           const tweets = parseTweetsFromInstructions(instructions, { quoteDepth: this.quoteDepth, includeRaw });
 
           if (!rootId) {
-            const target = tweets.find((t) => t.id === tweetId);
+            let target = tweets.find((t) => t.id === tweetId);
+            if (!target && cursor) {
+              // A resumed page may not contain the requested tweet, so look up its conversation.
+              const lookup = await this.getTweet(tweetId);
+              if (!lookup.success) {
+                return { success: false as const, error: lookup.error ?? 'Could not resolve the conversation' };
+              }
+              target = lookup.tweet;
+            }
             rootId = target?.conversationId || tweetId;
           }
 

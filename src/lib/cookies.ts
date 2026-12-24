@@ -214,6 +214,14 @@ export async function resolveCredentials(options: {
     });
     warnings.push(...res.warnings);
     if (res.cookies.authToken && res.cookies.ct0) {
+      // A single explicit cookie names a session; never swap in a different browser account for it.
+      if (
+        (cookies.authToken && cookies.authToken !== res.cookies.authToken) ||
+        (cookies.ct0 && cookies.ct0 !== res.cookies.ct0)
+      ) {
+        warnings.push(`Ignoring ${res.cookies.source}: its session does not match the provided ${cookies.source}.`);
+        continue;
+      }
       return { cookies: res.cookies, warnings };
     }
   }

@@ -22,7 +22,7 @@ Cookie extraction can return several Chromium stores. Select a complete auth/CSR
 
 The limiter spaces X requests by at least **100 milliseconds**, with at least **5 seconds between SearchTimeline requests**. Search covers `search`, `mentions`, and searches for related news tweets. Every page, fallback query ID, and retry consumes a slot. Page delays can add time but cannot reduce these minimums.
 
-Calls on one client are queued through response headers. Pacing is also shared across clients and processes with the same `auth_token` on this machine. Other tools, devices, and distinct sessions do not share this state; these intervals are our conservative policy, not a published X quota.
+Calls on one client are queued until each response arrives (including its body when `--timeout` is set). Pacing is also shared across clients and processes with the same `auth_token` on this machine. Other tools, devices, and distinct sessions do not share this state; these intervals are our conservative policy, not a published X quota.
 
 On a 429 or `x-rate-limit-remaining: 0`, the account waits until the later of `Retry-After` (seconds or HTTP date) and `x-rate-limit-reset`, plus five seconds. Missing or invalid future hints trigger a 15-minute cooldown. The original response is returned to the caller; the limiter never retries a request. Bookmarks retry transient 5xx responses, while 429s return immediately.
 

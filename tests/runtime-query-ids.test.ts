@@ -32,7 +32,7 @@ describe('runtime-query-ids', () => {
 
     const fetchMock = vi.fn(async (url: string | URL) => {
       const asString = String(url);
-      if (asString.startsWith('https://x.com/')) {
+      if (asString.startsWith('https://pro.x.com/')) {
         return new Response(html, { status: 200 });
       }
       if (asString.startsWith('https://abs.twimg.com/')) {
@@ -105,7 +105,7 @@ describe('runtime-query-ids', () => {
 
     const fetchMock = vi.fn(async (url: string | URL) => {
       const asString = String(url);
-      if (asString.startsWith('https://x.com/')) {
+      if (asString.startsWith('https://pro.x.com/')) {
         return new Response(html, { status: 200 });
       }
       if (asString.startsWith('https://abs.twimg.com/')) {
@@ -136,8 +136,90 @@ describe('runtime-query-ids', () => {
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
-    await expect(store.refresh(['CreateTweet'], { force: true })).rejects.toThrow(
-      'No client bundles discovered; x.com layout may have changed.',
+    await expect(store.refresh(['CreateTweet'], { force: true })).rejects.toThrow('No client bundles discovered');
+  });
+
+  const recordedSnapshot = (ageMs: number, ids: Record<string, string>) =>
+    JSON.stringify({
+      fetchedAt: new Date(Date.now() - ageMs).toISOString(),
+      ttlMs: 60_000,
+      ids,
+      discovery: { pages: [], bundles: [] },
+    });
+  const tempCachePath = async () => {
+    const cacheDir = path.join(os.tmpdir(), `bird-test-${randomUUID()}`);
+    await mkdir(cacheDir, { recursive: true });
+    return path.join(cacheDir, 'query-ids.json');
+  };
+  const proPage = '<script src="https://abs.twimg.com/gryphon-client/client-web/main.abc.js"></script>';
+
+  it('sends the session to the discovery page but not to the bundle host', async () => {
+    const bundleFetch = vi.fn(async () => new Response('params={queryId:"NEW",operationName:"Likes"}'));
+    const fetchPage = vi.fn(async () => new Response(proPage));
+    const store = createRuntimeQueryIdStore({ cachePath: await tempCachePath(), fetchImpl: bundleFetch });
+
+    const info = await store.refresh(['Likes'], { force: true, fetchPage });
+
+    expect(info?.snapshot.ids.Likes).toBe('NEW');
+    expect(fetchPage.mock.calls).toEqual([['https://pro.x.com/']]);
+    expect(bundleFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(bundleFetch.mock.calls)).not.toContain('ookie');
+  });
+
+  it.each([
+    {
+      name: 'keeps recent IDs missing from the bundles',
+      ageMs: 1_000,
+      expected: { HomeTimeline: 'OLD', Likes: 'NEW' },
+    },
+    { name: 'drops expired IDs missing from the bundles', ageMs: 120_000, expected: { Likes: 'NEW' } },
+  ])('$name', async ({ ageMs, expected }) => {
+    const cachePath = await tempCachePath();
+    await writeFile(cachePath, recordedSnapshot(ageMs, { HomeTimeline: 'OLD', Likes: 'OLD' }), 'utf8');
+    // A neighbouring operation's ID must not be paired with HomeTimeline.
+    const js =
+      '{queryId:"NEW",operationName:"Likes"},{operationName:"HomeTimeline"},{queryId:"X",operationName:"Other"}';
+    const fetchMock = vi.fn(
+      async (url: string | URL) => new Response(String(url).includes('pro.x.com') ? proPage : js),
     );
+    const store = createRuntimeQueryIdStore({ cachePath, fetchImpl: fetchMock as unknown as typeof fetch });
+
+    const info = await store.refresh(['Likes', 'HomeTimeline'], { force: true });
+
+    expect(info?.snapshot.ids).toEqual(expected);
+  });
+
+  it('does not renew the age of retained IDs', async () => {
+    const cachePath = await tempCachePath();
+    const recorded = JSON.parse(recordedSnapshot(1_000, { HomeTimeline: 'OLD', Likes: 'OLD' }));
+    recorded.retainedAt = { HomeTimeline: new Date(Date.now() - 120_000).toISOString() };
+    await writeFile(cachePath, JSON.stringify(recorded), 'utf8');
+    const fetchMock = vi.fn(
+      async (url: string | URL) =>
+        new Response(String(url).includes('pro.x.com') ? proPage : 'queryId:"NEW",operationName:"Likes"'),
+    );
+    const store = createRuntimeQueryIdStore({ cachePath, fetchImpl: fetchMock as unknown as typeof fetch });
+
+    expect(await store.getQueryId('HomeTimeline')).toBeNull();
+    expect((await store.refresh(['Likes'], { force: true }))?.snapshot.ids).toEqual({ Likes: 'NEW' });
+  });
+
+  it('ignores expired snapshots when resolving an ID', async () => {
+    const cachePath = await tempCachePath();
+    await writeFile(cachePath, recordedSnapshot(120_000, { Likes: 'OLD' }), 'utf8');
+
+    expect(await createRuntimeQueryIdStore({ cachePath }).getQueryId('Likes')).toBeNull();
+  });
+
+  it('skips a forced refresh when the snapshot is younger than maxAgeMs', async () => {
+    const cachePath = await tempCachePath();
+    await writeFile(cachePath, recordedSnapshot(1_000, { Likes: 'RECENT' }), 'utf8');
+    const fetchMock = vi.fn();
+    const store = createRuntimeQueryIdStore({ cachePath, fetchImpl: fetchMock as unknown as typeof fetch });
+
+    const info = await store.refresh(['Likes'], { force: true, maxAgeMs: 30_000 });
+
+    expect(info?.snapshot.ids.Likes).toBe('RECENT');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

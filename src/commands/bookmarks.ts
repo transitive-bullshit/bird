@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { parsePositiveIntFlag } from '../cli/pagination.js';
+import { positiveIntOption, resolveTweetLimit } from '../cli/pagination.js';
 import type { CliContext } from '../cli/shared.js';
 import { extractBookmarkFolderId } from '../lib/extract-bookmark-folder-id.js';
 import { TwitterClient } from '../lib/twitter-client.js';
@@ -8,32 +8,27 @@ export function registerBookmarksCommand(program: Command, ctx: CliContext): voi
   program
     .command('bookmarks')
     .description('Get your bookmarked tweets')
-    .option('-n, --count <number>', 'Number of bookmarks to fetch', '20')
+    .option('-n, --count <number>', 'Number of bookmarks to fetch', positiveIntOption, 20)
     .option('--folder-id <id>', 'Bookmark folder (collection) id')
     .option('--all', 'Fetch all bookmarks (paged)')
-    .option('--max-pages <number>', 'Stop after N pages when using --all')
+    .option('--max-pages <number>', 'Stop after N pages when using --all', positiveIntOption)
     .option('--cursor <string>', 'Resume pagination from a cursor')
     .option('--json', 'Output as JSON')
     .option('--json-full', 'Output as JSON with full raw API response in _raw field')
     .action(
       async (cmdOpts: {
-        count?: string;
+        count: number;
         json?: boolean;
         jsonFull?: boolean;
         folderId?: string;
         all?: boolean;
-        maxPages?: string;
+        maxPages?: number;
         cursor?: string;
       }) => {
         const opts = program.opts();
         const timeoutMs = ctx.resolveTimeoutFromOptions(opts);
-        const count = Number.parseInt(cmdOpts.count || '20', 10);
-        const maxPagesParsed = parsePositiveIntFlag(cmdOpts.maxPages, '--max-pages');
-        if (!maxPagesParsed.ok) {
-          console.error(`${ctx.p('err')}${maxPagesParsed.error}`);
-          process.exit(1);
-        }
-        const maxPages = maxPagesParsed.value;
+        const quoteDepth = ctx.resolveQuoteDepthFromOptions(opts);
+        const { maxPages } = cmdOpts;
 
         const { cookies, warnings } = await ctx.resolveCredentialsFromOptions(opts);
 
@@ -51,35 +46,31 @@ export function registerBookmarksCommand(program: Command, ctx: CliContext): voi
           console.error(`${ctx.p('err')}--max-pages requires --all or --cursor.`);
           process.exit(1);
         }
-        if (!usePagination && (!Number.isFinite(count) || count <= 0)) {
-          console.error(`${ctx.p('err')}Invalid --count. Expected a positive integer.`);
-          process.exit(1);
-        }
 
-        const client = new TwitterClient({ cookies, timeoutMs });
+        const client = new TwitterClient({ cookies, timeoutMs, quoteDepth });
         const folderId = cmdOpts.folderId ? extractBookmarkFolderId(cmdOpts.folderId) : null;
         if (cmdOpts.folderId && !folderId) {
           console.error(`${ctx.p('err')}Invalid --folder-id. Expected numeric ID or https://x.com/i/bookmarks/<id>.`);
           process.exit(1);
         }
         const includeRaw = cmdOpts.jsonFull ?? false;
-        const timelineOptions = { includeRaw };
-        const paginationOptions = { includeRaw, maxPages, cursor: cmdOpts.cursor };
+        const limit = resolveTweetLimit(cmdOpts);
+        const options = { includeRaw, maxPages, cursor: cmdOpts.cursor, wholePages: usePagination };
         const result = folderId
-          ? usePagination
-            ? await client.getAllBookmarkFolderTimeline(folderId, paginationOptions)
-            : await client.getBookmarkFolderTimeline(folderId, count, timelineOptions)
-          : usePagination
-            ? await client.getAllBookmarks(paginationOptions)
-            : await client.getBookmarks(count, timelineOptions);
+          ? await client.getBookmarkFolderTimeline(folderId, limit, options)
+          : await client.getBookmarks(limit, options);
 
-        if (result.success) {
-          const emptyMessage = folderId ? 'No bookmarks found in folder.' : 'No bookmarks found.';
-          const isJson = Boolean(cmdOpts.json || cmdOpts.jsonFull);
-          ctx.printTweetsResult(result, { json: isJson, usePagination, emptyMessage });
-        } else {
+        if (result.tweets) {
+          ctx.printTweetsResult(result, {
+            json: Boolean(cmdOpts.json || cmdOpts.jsonFull),
+            usePagination,
+            emptyMessage: folderId ? 'No bookmarks found in folder.' : 'No bookmarks found.',
+          });
+        }
+        if (!result.success) {
           console.error(`${ctx.p('err')}Failed to fetch bookmarks: ${result.error}`);
-          process.exit(1);
+          // Not process.exit(): it would cut off partial results still being written to a pipe.
+          process.exitCode = 1;
         }
       },
     );

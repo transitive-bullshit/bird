@@ -11,7 +11,7 @@ export function registerHelpCommand(program: Command, ctx: CliContext): void {
         return;
       }
 
-      const cmd = program.commands.find((c) => c.name() === commandName);
+      const cmd = program.commands.find((c) => c.name() === commandName || c.aliases().includes(commandName));
       if (!cmd) {
         console.error(`${ctx.p('err')}Unknown command: ${commandName}`);
         process.exitCode = 2;

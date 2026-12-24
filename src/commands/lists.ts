@@ -2,7 +2,7 @@
 // ABOUTME: Supports listing owned lists, memberships, and list timelines.
 
 import type { Command } from 'commander';
-import { parsePaginationFlags } from '../cli/pagination.js';
+import { parsePaginationFlags, positiveIntOption, resolveTweetLimit } from '../cli/pagination.js';
 import type { CliContext } from '../cli/shared.js';
 import { extractListId } from '../lib/extract-list-id.js';
 import { hyperlink } from '../lib/output.js';
@@ -36,12 +36,11 @@ export function registerListsCommand(program: Command, ctx: CliContext): void {
     .command('lists')
     .description('Get your Twitter lists')
     .option('--member-of', 'Show lists you are a member of (instead of owned lists)')
-    .option('-n, --count <number>', 'Number of lists to fetch', '100')
+    .option('-n, --count <number>', 'Number of lists to fetch', positiveIntOption, 100)
     .option('--json', 'Output as JSON')
-    .action(async (cmdOpts: { memberOf?: boolean; count?: string; json?: boolean }) => {
+    .action(async (cmdOpts: { memberOf?: boolean; count: number; json?: boolean }) => {
       const opts = program.opts();
       const timeoutMs = ctx.resolveTimeoutFromOptions(opts);
-      const count = Number.parseInt(cmdOpts.count || '100', 10);
 
       const { cookies, warnings } = await ctx.resolveCredentialsFromOptions(opts);
 
@@ -56,7 +55,9 @@ export function registerListsCommand(program: Command, ctx: CliContext): void {
 
       const client = new TwitterClient({ cookies, timeoutMs });
 
-      const result = cmdOpts.memberOf ? await client.getListMemberships(count) : await client.getOwnedLists(count);
+      const result = cmdOpts.memberOf
+        ? await client.getListMemberships(cmdOpts.count)
+        : await client.getOwnedLists(cmdOpts.count);
 
       if (result.success && result.lists) {
         if (cmdOpts.json) {
@@ -78,7 +79,7 @@ export function registerListsCommand(program: Command, ctx: CliContext): void {
   program
     .command('list-timeline <list-id-or-url>')
     .description('Get tweets from a list timeline')
-    .option('-n, --count <number>', 'Number of tweets to fetch', '20')
+    .option('-n, --count <number>', 'Number of tweets to fetch', positiveIntOption, 20)
     .option('--all', 'Fetch all tweets from list (paged). WARNING: your account might get banned using this flag')
     .option('--max-pages <number>', 'Fetch N pages (implies --all)')
     .option('--cursor <string>', 'Resume pagination from a cursor')
@@ -88,7 +89,7 @@ export function registerListsCommand(program: Command, ctx: CliContext): void {
       async (
         listIdOrUrl: string,
         cmdOpts: {
-          count?: string;
+          count: number;
           json?: boolean;
           jsonFull?: boolean;
           all?: boolean;
@@ -99,7 +100,6 @@ export function registerListsCommand(program: Command, ctx: CliContext): void {
         const opts = program.opts();
         const timeoutMs = ctx.resolveTimeoutFromOptions(opts);
         const quoteDepth = ctx.resolveQuoteDepthFromOptions(opts);
-        const count = Number.parseInt(cmdOpts.count || '20', 10);
 
         const pagination = parsePaginationFlags(cmdOpts, { maxPagesImpliesPagination: true });
         if (!pagination.ok) {
@@ -114,10 +114,6 @@ export function registerListsCommand(program: Command, ctx: CliContext): void {
         }
 
         const usePagination = pagination.usePagination;
-        if (!usePagination && (!Number.isFinite(count) || count <= 0)) {
-          console.error(`${ctx.p('err')}Invalid --count. Expected a positive integer.`);
-          process.exit(1);
-        }
 
         const { cookies, warnings } = await ctx.resolveCredentialsFromOptions(opts);
 
@@ -132,23 +128,24 @@ export function registerListsCommand(program: Command, ctx: CliContext): void {
 
         const client = new TwitterClient({ cookies, timeoutMs, quoteDepth });
         const includeRaw = cmdOpts.jsonFull ?? false;
-        const timelineOptions = { includeRaw };
-        const paginationOptions = { includeRaw, maxPages: pagination.maxPages, cursor: pagination.cursor };
+        const result = await client.getListTimeline(listId, resolveTweetLimit(cmdOpts), {
+          includeRaw,
+          maxPages: pagination.maxPages,
+          cursor: pagination.cursor,
+          wholePages: usePagination,
+        });
 
-        const result = usePagination
-          ? await client.getAllListTimeline(listId, paginationOptions)
-          : await client.getListTimeline(listId, count, timelineOptions);
-
-        if (result.success) {
-          const isJson = Boolean(cmdOpts.json || cmdOpts.jsonFull);
+        if (result.tweets) {
           ctx.printTweetsResult(result, {
-            json: isJson,
+            json: Boolean(cmdOpts.json || cmdOpts.jsonFull),
             usePagination,
             emptyMessage: 'No tweets found in this list.',
           });
-        } else {
+        }
+        if (!result.success) {
           console.error(`${ctx.p('err')}Failed to fetch list timeline: ${result.error}`);
-          process.exit(1);
+          // Not process.exit(): it would cut off partial results still being written to a pipe.
+          process.exitCode = 1;
         }
       },
     );

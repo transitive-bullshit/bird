@@ -63,6 +63,17 @@ describe('X request pacing', () => {
     return join(directory, file);
   }
 
+  it('records a cooldown even when the response body fails to download', async () => {
+    const failing = limiter.run(READ_URL, async (onHeaders) => {
+      onHeaders(new Response('', { status: 429, headers: { 'retry-after': '60' } }));
+      throw new Error('body stalled');
+    });
+    await expect(failing).rejects.toThrow('body stalled');
+
+    const state = JSON.parse(await readFile(await stateFile(), 'utf8')) as { cooldownUntil: number };
+    expect(state.cooldownUntil).toBe(START_TIME + 65_000);
+  });
+
   it('allows the first call immediately and spaces concurrent calls by 100 milliseconds', async () => {
     await limiter.run(READ_URL, request);
     const second = limiter.run(READ_URL, request);

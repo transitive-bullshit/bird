@@ -1,9 +1,11 @@
+import { isTweetUrl } from './extract-tweet-id.js';
+
 export type CliInvocation = {
   argv: string[] | null;
   showHelp: boolean;
 };
 
-const TWEET_URL_REGEX = /^(?:https?:\/\/)?(?:www\.)?(?:twitter\.com|x\.com)\/[^/]+\/status\/\d+/i;
+const READ_FLAGS = new Set(['--json', '--json-full']);
 const TWEET_ID_REGEX = /^\d{8,}$/;
 
 export function looksLikeTweetInput(value: string): boolean {
@@ -11,7 +13,7 @@ export function looksLikeTweetInput(value: string): boolean {
   if (!trimmed) {
     return false;
   }
-  return TWEET_URL_REGEX.test(trimmed) || TWEET_ID_REGEX.test(trimmed);
+  return isTweetUrl(trimmed) || TWEET_ID_REGEX.test(trimmed);
 }
 
 export function resolveCliInvocation(rawArgs: string[], knownCommands: Set<string>): CliInvocation {
@@ -25,7 +27,10 @@ export function resolveCliInvocation(rawArgs: string[], knownCommands: Set<strin
     const tweetArgIndex = rawArgs.findIndex(looksLikeTweetInput);
     if (tweetArgIndex >= 0) {
       const rewrittenArgs = [...rawArgs];
-      rewrittenArgs.splice(tweetArgIndex, 0, 'read');
+      // Flags that belong to `read` have to follow it.
+      const readFlagIndex = rawArgs.findIndex((arg) => READ_FLAGS.has(arg));
+      const readIndex = readFlagIndex >= 0 ? Math.min(readFlagIndex, tweetArgIndex) : tweetArgIndex;
+      rewrittenArgs.splice(readIndex, 0, 'read');
       return { argv: ['node', 'bird', ...rewrittenArgs], showHelp: false };
     }
   }

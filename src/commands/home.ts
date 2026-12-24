@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { positiveIntOption } from '../cli/pagination.js';
 import type { CliContext } from '../cli/shared.js';
 import { TwitterClient } from '../lib/twitter-client.js';
 
@@ -6,14 +7,15 @@ export function registerHomeCommand(program: Command, ctx: CliContext): void {
   program
     .command('home')
     .description('Get your home timeline ("For You" feed)')
-    .option('-n, --count <number>', 'Number of tweets to fetch', '20')
+    .option('-n, --count <number>', 'Number of tweets to fetch', positiveIntOption, 20)
     .option('--following', 'Get "Following" feed (chronological) instead of "For You"')
     .option('--json', 'Output as JSON')
     .option('--json-full', 'Output as JSON with full raw API response in _raw field')
-    .action(async (cmdOpts: { count?: string; following?: boolean; json?: boolean; jsonFull?: boolean }) => {
+    .action(async (cmdOpts: { count: number; following?: boolean; json?: boolean; jsonFull?: boolean }) => {
       const opts = program.opts();
       const timeoutMs = ctx.resolveTimeoutFromOptions(opts);
-      const count = Number.parseInt(cmdOpts.count || '20', 10);
+      const quoteDepth = ctx.resolveQuoteDepthFromOptions(opts);
+      const { count } = cmdOpts;
 
       const { cookies, warnings } = await ctx.resolveCredentialsFromOptions(opts);
 
@@ -26,26 +28,23 @@ export function registerHomeCommand(program: Command, ctx: CliContext): void {
         process.exit(1);
       }
 
-      if (!Number.isFinite(count) || count <= 0) {
-        console.error(`${ctx.p('err')}Invalid --count. Expected a positive integer.`);
-        process.exit(1);
-      }
-
-      const client = new TwitterClient({ cookies, timeoutMs });
+      const client = new TwitterClient({ cookies, timeoutMs, quoteDepth });
       const includeRaw = cmdOpts.jsonFull ?? false;
 
       const result = cmdOpts.following
         ? await client.getHomeLatestTimeline(count, { includeRaw })
         : await client.getHomeTimeline(count, { includeRaw });
 
-      if (result.success) {
+      if (result.tweets) {
         const feedType = cmdOpts.following ? 'Following' : 'For You';
         const emptyMessage = `No tweets found in ${feedType} timeline.`;
         const isJson = Boolean(cmdOpts.json || cmdOpts.jsonFull);
         ctx.printTweets(result.tweets, { json: isJson, emptyMessage });
-      } else {
+      }
+      if (!result.success) {
         console.error(`${ctx.p('err')}Failed to fetch home timeline: ${result.error}`);
-        process.exit(1);
+        // Not process.exit(): it would cut off partial results still being written to a pipe.
+        process.exitCode = 1;
       }
     });
 }

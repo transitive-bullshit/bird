@@ -1,7 +1,8 @@
+import { paginateTweets } from './paginate-cursor.js';
 import type { AbstractConstructor, Mixin, TwitterClientBase } from './twitter-client-base.js';
 import { TWITTER_API_BASE } from './twitter-client-constants.js';
 import { buildUserTweetsFeatures } from './twitter-client-features.js';
-import type { GraphqlTweetResult, SearchResult, TweetData } from './twitter-client-types.js';
+import type { GraphqlTweetResult, SearchResult } from './twitter-client-types.js';
 import { extractCursorFromInstructions, parseTweetsFromInstructions } from './twitter-client-utils.js';
 
 /** Options for user tweets fetch methods */
@@ -18,6 +19,8 @@ export interface UserTweetsPaginationOptions extends UserTweetsFetchOptions {
   cursor?: string;
   /** Delay in milliseconds between page fetches (default: 1000) */
   pageDelayMs?: number;
+  /** Return whole pages even when the last one exceeds the count, so `nextCursor` skips nothing. */
+  wholePages?: boolean;
 }
 
 export interface TwitterClientUserTweetsMethods {
@@ -62,11 +65,6 @@ export function withUserTweets<TBase extends AbstractConstructor<TwitterClientBa
       const { includeRaw = false, maxPages, pageDelayMs = 1000 } = options;
       const features = buildUserTweetsFeatures();
       const pageSize = 20;
-      const seen = new Set<string>();
-      const tweets: TweetData[] = [];
-      let cursor: string | undefined = options.cursor;
-      let nextCursor: string | undefined;
-      let pagesFetched = 0;
       const hardMaxPages = 10;
       const computedMaxPages = Math.max(1, Math.ceil(limit / pageSize));
       const effectiveMaxPages = Math.min(hardMaxPages, maxPages ?? computedMaxPages);
@@ -212,49 +210,14 @@ export function withUserTweets<TBase extends AbstractConstructor<TwitterClientBa
         return { success: false as const, error: firstAttempt.error };
       };
 
-      while (tweets.length < limit) {
-        // Add delay between pages (but not before the first page)
-        if (pagesFetched > 0 && pageDelayMs > 0) {
-          await this.sleep(pageDelayMs);
-        }
-
-        const remaining = limit - tweets.length;
-        const pageCount = Math.min(pageSize, remaining);
-        const page = await fetchWithRefresh(pageCount, cursor);
-        if (!page.success) {
-          return { success: false, error: page.error };
-        }
-        pagesFetched += 1;
-
-        let added = 0;
-        for (const tweet of page.tweets) {
-          if (seen.has(tweet.id)) {
-            continue;
-          }
-          seen.add(tweet.id);
-          tweets.push(tweet);
-          added += 1;
-          if (tweets.length >= limit) {
-            break;
-          }
-        }
-
-        const pageCursor = page.cursor;
-        if (!pageCursor || pageCursor === cursor || page.tweets.length === 0 || added === 0) {
-          nextCursor = undefined;
-          break;
-        }
-
-        if (pagesFetched >= effectiveMaxPages) {
-          nextCursor = pageCursor;
-          break;
-        }
-
-        cursor = pageCursor;
-        nextCursor = pageCursor;
-      }
-
-      return { success: true, tweets, nextCursor };
+      return paginateTweets({
+        ...options,
+        limit,
+        maxPages: effectiveMaxPages,
+        pageDelayMs,
+        sleep: (ms) => this.sleep(ms),
+        fetchPage: fetchWithRefresh,
+      });
     }
   }
 

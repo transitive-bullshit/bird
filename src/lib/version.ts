@@ -172,8 +172,9 @@ export function resolveGitSha(importMetaUrl?: string): string | null {
       // ignore
     }
 
+    // Stop at bird's own package: a repository further up belongs to a project that installed it.
     const parent = path.dirname(dir);
-    if (parent === dir) {
+    if (parent === dir || fs.existsSync(path.join(dir, 'package.json'))) {
       break;
     }
     dir = parent;

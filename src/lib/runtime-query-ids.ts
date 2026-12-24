@@ -5,36 +5,25 @@ import path from 'node:path';
 const DEFAULT_CACHE_FILENAME = 'query-ids-cache.json';
 const DEFAULT_TTL_MS: number = 24 * 60 * 60 * 1000;
 
-const DISCOVERY_PAGES: string[] = [
-  'https://x.com/?lang=en',
-  'https://x.com/explore',
-  'https://x.com/notifications',
-  'https://x.com/settings/profile',
-];
+// x.com itself now serves a Relay client whose operations have different names, variables, and
+// response shapes. X Pro still ships the operations bird uses, but only to signed-in sessions.
+const DISCOVERY_PAGES: string[] = ['https://pro.x.com/'];
 
-const BUNDLE_URL_REGEX = /https:\/\/abs\.twimg\.com\/responsive-web\/client-web(?:-legacy)?\/[A-Za-z0-9.-]+\.js/g;
+const BUNDLE_URL_REGEX =
+  /https:\/\/abs\.twimg\.com\/(?:gryphon-client|responsive-web)\/client-web(?:-legacy)?\/[A-Za-z0-9._-]+\.js/g;
 const QUERY_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 
+// Both fields must be adjacent: a looser match can pair one operation with its neighbour's ID.
 const OPERATION_PATTERNS = [
   {
-    regex: /e\.exports=\{queryId\s*:\s*["']([^"']+)["']\s*,\s*operationName\s*:\s*["']([^"']+)["']/gs,
+    regex: /queryId\s*:\s*["']([^"']+)["']\s*,\s*operationName\s*:\s*["']([^"']+)["']/g,
     operationGroup: 2,
     queryIdGroup: 1,
   },
   {
-    regex: /e\.exports=\{operationName\s*:\s*["']([^"']+)["']\s*,\s*queryId\s*:\s*["']([^"']+)["']/gs,
+    regex: /operationName\s*:\s*["']([^"']+)["']\s*,\s*queryId\s*:\s*["']([^"']+)["']/g,
     operationGroup: 1,
     queryIdGroup: 2,
-  },
-  {
-    regex: /operationName\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)queryId\s*[:=]\s*["']([^"']+)["']/gs,
-    operationGroup: 1,
-    queryIdGroup: 3,
-  },
-  {
-    regex: /queryId\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)operationName\s*[:=]\s*["']([^"']+)["']/gs,
-    operationGroup: 3,
-    queryIdGroup: 1,
   },
 ] as const;
 
@@ -49,6 +38,8 @@ export type RuntimeQueryIdSnapshot = {
   fetchedAt: string;
   ttlMs: number;
   ids: Record<string, string>;
+  /** Discovery time of IDs carried over from an earlier snapshot. */
+  retainedAt?: Record<string, string>;
   discovery: {
     pages: string[];
     bundles: string[];
@@ -68,22 +59,36 @@ export type RuntimeQueryIdsOptions = {
   fetchImpl?: typeof fetch;
 };
 
+export type RuntimeQueryIdRefreshOptions = {
+  force?: boolean;
+  /** Keep a snapshot younger than this, even with `force`. */
+  maxAgeMs?: number;
+  /** Fetches a discovery page with the caller's session. Bundles are always fetched without it. */
+  fetchPage?: (url: string) => Promise<Response>;
+};
+
 export type RuntimeQueryIdStore = {
   cachePath: string;
   ttlMs: number;
   getSnapshotInfo: () => Promise<RuntimeQueryIdSnapshotInfo | null>;
   getQueryId: (operationName: string) => Promise<string | null>;
-  refresh: (operationNames: string[], opts?: { force?: boolean }) => Promise<RuntimeQueryIdSnapshotInfo | null>;
+  refresh: (
+    operationNames: string[],
+    opts?: RuntimeQueryIdRefreshOptions,
+  ) => Promise<RuntimeQueryIdSnapshotInfo | null>;
   clearMemory: () => void;
 };
 
-async function fetchText(fetchImpl: typeof fetch, url: string): Promise<string> {
-  const response = await fetchImpl(url, { headers: HEADERS });
+async function readText(url: string, response: Response): Promise<string> {
   if (!response.ok) {
     const body = await response.text().catch(() => '');
     throw new Error(`HTTP ${response.status} for ${url}: ${body.slice(0, 120)}`);
   }
   return response.text();
+}
+
+async function fetchText(fetchImpl: typeof fetch, url: string): Promise<string> {
+  return readText(url, await fetchImpl(url, { headers: HEADERS }));
 }
 
 function resolveDefaultCachePath(): string {
@@ -92,6 +97,11 @@ function resolveDefaultCachePath(): string {
     return path.resolve(override.trim());
   }
   return path.join(homedir(), '.config', 'bird', DEFAULT_CACHE_FILENAME);
+}
+
+function isIdFresh({ snapshot, isFresh }: RuntimeQueryIdSnapshotInfo, operationName: string): boolean {
+  const retainedAt = snapshot.retainedAt?.[operationName];
+  return isFresh && (retainedAt === undefined || Date.now() - Date.parse(retainedAt) <= snapshot.ttlMs);
 }
 
 function parseSnapshot(raw: unknown): RuntimeQueryIdSnapshot | null {
@@ -125,6 +135,10 @@ function parseSnapshot(raw: unknown): RuntimeQueryIdSnapshot | null {
     fetchedAt,
     ttlMs,
     ids: normalizedIds,
+    retainedAt:
+      record.retainedAt && typeof record.retainedAt === 'object'
+        ? (record.retainedAt as Record<string, string>)
+        : undefined,
     discovery: {
       pages: pages.filter((p) => typeof p === 'string') as string[],
       bundles: bundles.filter((b) => typeof b === 'string') as string[],
@@ -146,11 +160,11 @@ async function writeSnapshotToDisk(cachePath: string, snapshot: RuntimeQueryIdSn
   await writeFile(cachePath, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
 }
 
-async function discoverBundles(fetchImpl: typeof fetch): Promise<string[]> {
+async function discoverBundles(fetchPage: (url: string) => Promise<Response>): Promise<string[]> {
   const bundles = new Set<string>();
   for (const page of DISCOVERY_PAGES) {
     try {
-      const html = await fetchText(fetchImpl, page);
+      const html = await readText(page, await fetchPage(page));
       for (const match of html.matchAll(BUNDLE_URL_REGEX)) {
         bundles.add(match[0]);
       }
@@ -160,7 +174,7 @@ async function discoverBundles(fetchImpl: typeof fetch): Promise<string[]> {
   }
   const discovered = [...bundles];
   if (discovered.length === 0) {
-    throw new Error('No client bundles discovered; x.com layout may have changed.');
+    throw new Error('No client bundles discovered; pro.x.com needs a signed-in session, or its layout changed.');
   }
   return discovered;
 }
@@ -269,7 +283,8 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
 
   const getQueryId = async (operationName: string): Promise<string | null> => {
     const info = await getSnapshotInfo();
-    if (!info) {
+    // An expired ID may predate the ones bundled with this release.
+    if (!info || !isIdFresh(info, operationName)) {
       return null;
     }
     return info.snapshot.ids[operationName] ?? null;
@@ -277,7 +292,7 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
 
   const refresh = async (
     operationNames: string[],
-    opts: { force?: boolean } = {},
+    opts: RuntimeQueryIdRefreshOptions = {},
   ): Promise<RuntimeQueryIdSnapshotInfo | null> => {
     if (refreshInFlight) {
       return refreshInFlight;
@@ -285,12 +300,12 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
 
     refreshInFlight = (async () => {
       const current = await getSnapshotInfo();
-      if (!opts.force && current?.isFresh) {
+      if (current && (opts.force ? current.ageMs < (opts.maxAgeMs ?? 0) : current.isFresh)) {
         return current;
       }
 
       const targets = new Set(operationNames);
-      const bundleUrls = await discoverBundles(fetchImpl);
+      const bundleUrls = await discoverBundles(opts.fetchPage ?? ((url) => fetchImpl(url, { headers: HEADERS })));
       const discovered = await fetchAndExtract(fetchImpl, bundleUrls, targets);
       if (discovered.size === 0) {
         return current ?? null;
@@ -304,18 +319,30 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
         }
       }
 
+      // Keep other recent IDs, along with their age so that repeated refreshes don't renew them.
+      const retainedAt: Record<string, string> = {};
+      if (current) {
+        for (const [name, id] of Object.entries(current.snapshot.ids)) {
+          if (!ids[name] && isIdFresh(current, name)) {
+            ids[name] = id;
+            retainedAt[name] = current.snapshot.retainedAt?.[name] ?? current.snapshot.fetchedAt;
+          }
+        }
+      }
+
       const snapshot: RuntimeQueryIdSnapshot = {
         fetchedAt: new Date().toISOString(),
         ttlMs,
         ids,
+        retainedAt,
         discovery: {
           pages: [...DISCOVERY_PAGES],
           bundles: bundleUrls.map((url) => url.split('/').at(-1) ?? url),
         },
       };
 
-      await writeSnapshotToDisk(cachePath, snapshot);
       memorySnapshot = snapshot;
+      await writeSnapshotToDisk(cachePath, snapshot);
 
       return getSnapshotInfo();
     })().finally(() => {

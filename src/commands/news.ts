@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { positiveIntOption } from '../cli/pagination.js';
 import type { CliContext } from '../cli/shared.js';
 import { TwitterClient } from '../lib/twitter-client.js';
 import type { ExploreTab, NewsItem } from '../lib/twitter-client-news.js';
@@ -71,10 +72,10 @@ export function registerNewsCommand(program: Command, ctx: CliContext): void {
     .command('news')
     .alias('trending')
     .description('Fetch AI-curated news and trending topics from Explore tabs')
-    .option('-n, --count <number>', 'Number of items to fetch', '10')
+    .option('-n, --count <number>', 'Number of items to fetch', positiveIntOption, 10)
     .option('--ai-only', 'Show only AI-curated news items')
     .option('--with-tweets', 'Also fetch related tweets for each news item')
-    .option('--tweets-per-item <number>', 'Number of tweets to fetch per news item (default: 5)', '5')
+    .option('--tweets-per-item <number>', 'Number of tweets to fetch per news item (default: 5)', positiveIntOption, 5)
     .option('--for-you', 'Fetch only from For You tab')
     .option('--news-only', 'Fetch only from News tab')
     .option('--sports', 'Fetch only from Sports tab')
@@ -84,10 +85,10 @@ export function registerNewsCommand(program: Command, ctx: CliContext): void {
     .option('--json-full', 'Output as JSON with full raw API response in _raw field')
     .action(
       async (cmdOpts: {
-        count?: string;
+        count: number;
         aiOnly?: boolean;
         withTweets?: boolean;
-        tweetsPerItem?: string;
+        tweetsPerItem: number;
         forYou?: boolean;
         newsOnly?: boolean;
         sports?: boolean;
@@ -99,23 +100,12 @@ export function registerNewsCommand(program: Command, ctx: CliContext): void {
         const opts = program.opts();
         const timeoutMs = ctx.resolveTimeoutFromOptions(opts);
         const quoteDepth = ctx.resolveQuoteDepthFromOptions(opts);
-        const count = Number.parseInt(cmdOpts.count || '10', 10);
-        const tweetsPerItem = Number.parseInt(cmdOpts.tweetsPerItem || '5', 10);
+        const { count, tweetsPerItem } = cmdOpts;
 
         const { cookies, warnings } = await ctx.resolveCredentialsFromOptions(opts);
 
         for (const warning of warnings) {
           console.error(`${ctx.p('warn')}${warning}`);
-        }
-
-        if (Number.isNaN(count) || count < 1) {
-          console.error(`${ctx.p('err')}--count must be a positive number`);
-          process.exit(1);
-        }
-
-        if (Number.isNaN(tweetsPerItem) || tweetsPerItem < 1) {
-          console.error(`${ctx.p('err')}--tweets-per-item must be a positive number`);
-          process.exit(1);
         }
 
         if (!cookies.authToken || !cookies.ct0) {
